@@ -88,7 +88,8 @@ pub struct SourceFeatureInput {
     pub(crate) size: u64,
     pub(crate) modified: i64,
     pub(crate) content: Option<String>,
-    pub(crate) _permit: InputPermit,
+    /// Absent for metadata custody, which may validate the file but never read its audio.
+    pub(crate) read_permit: Option<InputPermit>,
 }
 impl SourceFeatureInput {
     pub(crate) fn content_hash(&self) -> Result<&str, SourceFeatureInputError> {
@@ -167,6 +168,9 @@ impl SourceFeatureInput {
     ) -> Result<(T, blake3::Hash), SourceAudioStreamError<E>> {
         if cancel.load(Ordering::Acquire) {
             return Err(SourceFeatureInputError::Cancelled.into());
+        }
+        if self.read_permit.is_none() {
+            return Err(SourceFeatureInputError::Busy.into());
         }
         self.validate()?;
         let file = self

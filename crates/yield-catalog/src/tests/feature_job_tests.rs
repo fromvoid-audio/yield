@@ -649,6 +649,21 @@ mod fixtures {
                 )
             )
         ));
+        // Authored tempo requests read no audio, so exhausted analysis permits must not refuse them.
+        let path = RootRelativePath::try_from_path("tone.wav".into()).unwrap();
+        let tempo = SourcePlaymarkTempo::new(2_000, 8_000, 16_000, 16_000, 6);
+        assert!(
+            writer
+                .compare_and_set_playmark_tempo(
+                    &revision,
+                    &path,
+                    None,
+                    tempo,
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+        );
+        assert_eq!(writer.read_playmark_tempo(&revision, &path).unwrap(), tempo);
         inputs.pop();
         assert!(writer.prepare_feature_input(&revision, &claim).is_ok());
         assert_eq!(artifact_count(&fixture), 0);
