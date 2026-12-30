@@ -3053,7 +3053,15 @@ impl OperationJournalStore {
         let _ = registry_path;
         volume_owner.revalidate()?;
 
-        let existing = recovery_reserve_binding::read(&self.connection, volume_owner.volume())?;
+        let mut existing = recovery_reserve_binding::read(&self.connection, volume_owner.volume())?;
+        if existing.is_none() {
+            existing = self.rebind_renumbered_reserve(
+                volume_owner,
+                &self.database_root,
+                &self.profile_guard,
+                |error| RecoveryReserveContextError::Reserve(error.to_string()),
+            )?;
+        }
         if let Some(binding) = existing {
             if binding.owner_generation() != volume_owner.owner_generation() {
                 return self.rebind_clean_profile_journal_reserve(volume_owner, binding);
@@ -3096,6 +3104,59 @@ impl OperationJournalStore {
         )?;
         recovery_reserve_binding::persist(&self.connection, &binding)?;
         Ok(reserve)
+    }
+
+    /// Recover the reserve this profile bound before its volume's mount-assigned device number
+    /// changed, for example across a reboot. Returns `None` when no such binding exists.
+    ///
+    /// Durable claims are also keyed by device number, so any unresolved work refuses the rebind.
+    /// The reserve is reopened and fully validated against the live volume before the row moves;
+    /// the caller then takes the ordinary exact-identity reopen path.
+    fn rebind_renumbered_reserve(
+        &self,
+        volume_owner: &VolumeOwnershipCapability,
+        root: &BoundDatabaseRoot,
+        profile_guard: &WritableProfileGuard,
+        namespace_error: impl Fn(
+            super::capacity_reserve_namespace::ReserveNamespaceFailure,
+        ) -> RecoveryReserveContextError,
+    ) -> Result<Option<recovery_reserve_binding::ReserveBinding>, RecoveryReserveContextError> {
+        let profile_identity = profile_guard.profile_root_identity();
+        let Some(stored) = recovery_reserve_binding::read_renumbered(
+            &self.connection,
+            profile_identity,
+            root.identity(),
+        )?
+        else {
+            return Ok(None);
+        };
+        let live = stored.renumbered(
+            volume_owner.volume().clone(),
+            profile_identity,
+            root.identity(),
+            volume_owner.owner_generation(),
+        )?;
+        self.prove_clean_handoff_durable()?;
+        let expected =
+            super::capacity_reserve_namespace::ReserveNamespaceObservation::from_binding(
+                live.root_identity(),
+                live.file_identity(),
+                live.volume().clone(),
+                live.allocation_unit(),
+            )
+            .map_err(|reason| RecoveryReserveContextError::Reserve(reason.into()))?;
+        super::capacity_reserve_namespace::reopen_owned_reserve(root, profile_guard, &expected)
+            .map_err(namespace_error)?
+            .revalidate_and_prove()
+            .map_err(|error| RecoveryReserveContextError::Reserve(error.to_string()))?;
+        volume_owner.revalidate()?;
+        recovery_reserve_binding::rebind_renumbered(&self.connection, &stored, &live)?;
+        tracing::info!(
+            stored_device = stored.volume().device,
+            live_device = live.volume().device,
+            "Rebound recovery reserve after volume device renumbering"
+        );
+        Ok(Some(live))
     }
 
     /// Recover a same-profile clean handoff whose marker acquisition advanced the owner
@@ -3505,11 +3566,22 @@ impl OperationJournalStore {
         if let Err(error) = volume_owner.revalidate() {
             return Err(fail(error.into(), volume_owner, None));
         }
-        let binding = match recovery_reserve_binding::read(&self.connection, volume_owner.volume())
-        {
-            Ok(binding) => binding,
-            Err(error) => return Err(fail(error.into(), volume_owner, None)),
-        };
+        let mut binding =
+            match recovery_reserve_binding::read(&self.connection, volume_owner.volume()) {
+                Ok(binding) => binding,
+                Err(error) => return Err(fail(error.into(), volume_owner, None)),
+            };
+        if binding.is_none() {
+            let rebound = proof.begin_effect().and_then(|_effect| {
+                self.rebind_renumbered_reserve(&volume_owner, root, profile_guard, |error| {
+                    proof.namespace_error(error)
+                })
+            });
+            binding = match rebound {
+                Ok(binding) => binding,
+                Err(error) => return Err(fail(error, volume_owner, None)),
+            };
+        }
         if binding.is_some() {
             if let Err(error) = validate_proof() {
                 return Err(fail(

@@ -31,6 +31,36 @@ pub fn filesystem_change_marker(path: &Path, metadata: &fs::Metadata) -> Option<
     filesystem_change_marker_impl(path, metadata)
 }
 
+/// Re-express a stored Unix `identity` as it would read if its volume were numbered `device`.
+///
+/// `st_dev` is assigned at mount time, so one unchanged object can report a different device after
+/// a reboot or remount. The result is only a candidate: callers must compare it for equality with
+/// an identity observed from a live object, which still proves the inode and creation time.
+/// Returns `None` for identities that carry no mount-assigned device number.
+pub(crate) fn identity_with_device(identity: &str, device: u64) -> Option<String> {
+    let (_, object) = split_unix_identity(identity)?;
+    Some(format!("unix:{device}:{object}"))
+}
+
+/// Whether `stored` and `live` name the same inode and creation time on differently numbered
+/// devices. This is reacquisition evidence only; a live fence must keep comparing exactly.
+pub(crate) fn is_renumbered_identity(stored: &str, live: &str) -> bool {
+    match (split_unix_identity(stored), split_unix_identity(live)) {
+        (Some((stored_device, stored_object)), Some((live_device, live_object))) => {
+            stored_device != live_device && stored_object == live_object
+        }
+        _ => false,
+    }
+}
+
+fn split_unix_identity(identity: &str) -> Option<(u64, &str)> {
+    let (device, object) = identity.strip_prefix("unix:")?.split_once(':')?;
+    let (inode, created) = object.split_once(':')?;
+    inode.parse::<u64>().ok()?;
+    created.parse::<u128>().ok()?;
+    Some((device.parse().ok()?, object))
+}
+
 #[cfg(unix)]
 fn stable_filesystem_identity_impl(_path: &Path, metadata: &fs::Metadata) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
@@ -182,6 +212,25 @@ mod tests {
 
         assert_eq!(identity(&original), identity(&linked));
         assert_ne!(identity(&original), identity(&distinct));
+    }
+
+    #[test]
+    fn renumbered_identity_requires_the_same_inode_and_creation_time() {
+        assert!(is_renumbered_identity("unix:7:42:900", "unix:9:42:900"));
+        for other in [
+            "unix:7:42:900",
+            "unix:9:43:900",
+            "unix:9:42:901",
+            "unix:9:42",
+            "windows:9:42:900",
+        ] {
+            assert!(!is_renumbered_identity("unix:7:42:900", other), "{other}");
+        }
+        assert_eq!(
+            identity_with_device("unix:7:42:900", 9).as_deref(),
+            Some("unix:9:42:900")
+        );
+        assert_eq!(identity_with_device("windows:7:42:900", 9), None);
     }
 
     #[test]

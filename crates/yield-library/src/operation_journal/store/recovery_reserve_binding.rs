@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::durable_capacity::{PROTECTED_FREE_SPACE_FLOOR, VolumeIdentity};
 
 use super::super::capacity_reserve_namespace::RESERVE_FILE_NAME;
+use crate::filesystem_identity::{identity_with_device, is_renumbered_identity};
 
 pub(super) const TABLE_NAME: &str = "operation_journal_recovery_reserve_binding";
 pub(super) const NAMESPACE_VERSION: u64 = 1;
@@ -117,6 +118,28 @@ impl ReserveBinding {
 
     pub(super) fn owner_generation(&self) -> u64 {
         self.owner_generation
+    }
+
+    /// Restate this binding on its renumbered volume, under the live owner's generation.
+    pub(super) fn renumbered(
+        &self,
+        volume: VolumeIdentity,
+        profile_identity: &str,
+        root_identity: &str,
+        owner_generation: u64,
+    ) -> Result<Self, ReserveBindingError> {
+        let file_identity =
+            identity_with_device(&self.file_identity, volume.device).ok_or_else(|| {
+                ReserveBindingError::Corrupt("file identity carries no device number".into())
+            })?;
+        Self::from_live(
+            volume,
+            profile_identity,
+            root_identity,
+            &file_identity,
+            self.allocation_unit,
+            owner_generation,
+        )
     }
 
     fn validate(&self) -> Result<(), ReserveBindingError> {
@@ -246,6 +269,80 @@ pub(super) fn read(
     };
     binding.validate()?;
     Ok(Some(binding))
+}
+
+/// Find the binding this profile and root recorded before their volume was renumbered.
+///
+/// Callers use this only after an exact [`read`] for the live volume finds nothing. A binding whose
+/// profile or root differs by more than its device number belongs to another namespace.
+pub(super) fn read_renumbered(
+    connection: &Connection,
+    profile_identity: &str,
+    root_identity: &str,
+) -> Result<Option<ReserveBinding>, ReserveBindingError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT volume_device FROM {TABLE_NAME}
+         WHERE typeof(volume_device) = 'text' AND length(volume_device) <= 20"
+    ))?;
+    let devices = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = None;
+    for device in devices {
+        let volume = VolumeIdentity {
+            device: parse_device(&device, "volume_device")?,
+        };
+        let Some(binding) = read(connection, &volume)? else {
+            continue;
+        };
+        if !is_renumbered_identity(&binding.profile_identity, profile_identity)
+            || !is_renumbered_identity(&binding.root_identity, root_identity)
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Err(ReserveBindingError::Conflict(volume));
+        }
+        found = Some(binding);
+    }
+    Ok(found)
+}
+
+/// Move `stored` to its renumbered volume. The caller must already have proved that no durable
+/// work depends on the old number and that `live` describes the reopened reserve.
+pub(super) fn rebind_renumbered(
+    connection: &Connection,
+    stored: &ReserveBinding,
+    live: &ReserveBinding,
+) -> Result<(), ReserveBindingError> {
+    live.validate()?;
+    let transaction = connection.unchecked_transaction()?;
+    if read(&transaction, stored.volume())?.as_ref() != Some(stored) {
+        return Err(ReserveBindingError::IdentityMismatch(
+            "stored reserve binding differs before device rebind".into(),
+        ));
+    }
+    let changed = transaction.execute(
+        &format!(
+            "UPDATE {TABLE_NAME}
+             SET volume_device = ?1, profile_identity = ?2, root_identity = ?3,
+                 file_identity = ?4, owner_generation = ?5
+             WHERE volume_device = ?6"
+        ),
+        params![
+            live.volume.device.to_string(),
+            live.profile_identity,
+            live.root_identity,
+            live.file_identity,
+            to_sql_integer(live.owner_generation, "owner_generation")?,
+            stored.volume.device.to_string(),
+        ],
+    )?;
+    if changed != 1 {
+        return Err(ReserveBindingError::Conflict(stored.volume.clone()));
+    }
+    transaction.commit()?;
+    Ok(())
 }
 
 pub(super) fn persist(

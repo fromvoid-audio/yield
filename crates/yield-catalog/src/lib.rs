@@ -14404,6 +14404,91 @@ mod tests {
         service.shutdown();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn source_reopens_with_curation_after_volume_device_renumbering() {
+        use std::os::unix::fs::MetadataExt;
+
+        let fixture = Fixture::new("catalog-device-renumbering");
+        let sample = fixture.root.path().join("one.wav");
+        write_test_wav(&sample, 16_000, 4);
+        let source_id = SourceId::from_string("source-device-renumbering");
+        let service = CatalogService::start(&fixture.guard).expect("catalog service");
+        let snapshot = register_and_audit(&service, fixture.root.path(), &source_id);
+        service
+            .submit(CatalogCommand::ApplyCuration {
+                source_id: source_id.clone(),
+                lifecycle_generation: 1,
+                expected_revision: snapshot.committed_revision,
+                root_identity: snapshot.root_identity.clone(),
+                request_id: 1,
+                updates: vec![SourceCurationUpdate::SetRating {
+                    path: RootRelativePath::try_from_path(PathBuf::from("one.wav"))
+                        .expect("relative sample path"),
+                    rating: yield_library::sample_sources::Rating::KEEP_1,
+                }],
+            })
+            .expect("curation admission");
+        receive_until(&service, |event| {
+            matches!(event, CatalogEvent::CurationCommitted { request_id: 1, .. })
+        });
+        service.shutdown();
+
+        // Restate every stored identity as the previous mount's device number recorded it.
+        let live_prefix = format!("unix:{}:", fs::metadata(&sample).expect("sample").dev());
+        let old_prefix = "unix:4000000000:";
+        let connection = rusqlite::Connection::open(
+            fixture
+                .guard
+                .profile_root()
+                .join(catalog_profile_child(&source_id))
+                .join(".yield.db"),
+        )
+        .expect("existing source database");
+        for (table, column) in [
+            ("source_lease", "media_root_identity"),
+            ("source_lease", "database_root_identity"),
+            ("source_lease", "database_identity"),
+            ("source_lease", "source_lock_identity"),
+            ("source_lease", "profile_root_identity"),
+            ("source_lease", "profile_lock_identity"),
+            ("wav_files", "file_identity"),
+        ] {
+            let changed = connection
+                .execute(
+                    &format!("UPDATE {table} SET {column} = replace({column}, ?1, ?2)"),
+                    [live_prefix.as_str(), old_prefix],
+                )
+                .expect("store previous device number");
+            assert_eq!(changed, 1, "{table}.{column}");
+        }
+        let old_root = String::from_utf8(snapshot.root_identity.as_bytes().to_vec())
+            .expect("textual root identity")
+            .replace(&live_prefix, old_prefix);
+        connection
+            .execute(
+                "UPDATE metadata SET value = ?1
+                 WHERE key = 'last_authoritative_audit_root_identity_v1'",
+                [serde_json::to_string(old_root.as_bytes()).expect("encoded root identity")],
+            )
+            .expect("store previous audit root");
+        drop(connection);
+
+        let service = CatalogService::start(&fixture.guard).expect("restarted catalog service");
+        let reopened = register_and_audit(&service, fixture.root.path(), &source_id);
+        assert_eq!(reopened.root_identity, snapshot.root_identity);
+        assert_eq!(
+            reopened
+                .curation_metadata
+                .get(Path::new("one.wav"))
+                .expect("preserved curation row")
+                .rating
+                .val(),
+            1
+        );
+        service.shutdown();
+    }
+
     #[test]
     fn catalog_metadata_commands_do_not_exhaust_operation_receipt_history() {
         let fixture = Fixture::new("catalog-curation-long-session");
