@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -150,6 +150,7 @@ pub(crate) struct AsyncSource<S> {
     output_remaining: usize,
     output_silence: bool,
     underruns: UnderrunCounts,
+    silent_frames: Arc<AtomicU64>,
     diagnostics: Option<Arc<AsyncDecodeDiagnostics>>,
     _marker: PhantomData<S>,
 }
@@ -191,6 +192,7 @@ where
                 output_remaining: 0,
                 output_silence: false,
                 underruns: UnderrunCounts::default(),
+                silent_frames: Arc::default(),
                 diagnostics: None,
                 _marker: PhantomData,
             };
@@ -302,6 +304,7 @@ where
             output_remaining: 0,
             output_silence: false,
             underruns: UnderrunCounts::default(),
+            silent_frames: Arc::default(),
             diagnostics: None,
             _marker: PhantomData,
         };
@@ -319,6 +322,11 @@ where
             );
         }
         created
+    }
+
+    /// Share the count of silent source frames inserted while the decoder was behind.
+    pub(crate) fn silent_frames(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.silent_frames)
     }
 
     pub(crate) fn attach_diagnostics(
@@ -494,6 +502,8 @@ where
                 // Finish this silent frame even if the buffer refills in the meantime.
                 // These counters belong to the consumer until it retires off-thread.
                 self.underruns.inserted_frames = self.underruns.inserted_frames.saturating_add(1);
+                self.silent_frames
+                    .store(self.underruns.inserted_frames, Ordering::Relaxed);
                 if !was_silent {
                     self.underruns.episodes = self.underruns.episodes.saturating_add(1);
                 }

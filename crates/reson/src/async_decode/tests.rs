@@ -167,6 +167,7 @@ fn controlled_stereo_ring(
         output_remaining: 0,
         output_silence: false,
         underruns: UnderrunCounts::default(),
+        silent_frames: Arc::default(),
         diagnostics: None,
         _marker: PhantomData,
     };

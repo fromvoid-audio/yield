@@ -99,6 +99,16 @@ impl TempoPlaybackTimeline {
             as f32
     }
 
+    /// Map a fractional prepared frame and its rate to original source frames.
+    pub(super) fn source_motion(&self, output_frame: f64, sample_rate: f64) -> (f64, f64) {
+        let source = self.frames.source_span();
+        let scale = (source.end - source.start) as f64 / self.frames.output_frames().max(1) as f64;
+        (
+            source.start as f64 + output_frame * scale,
+            sample_rate * scale,
+        )
+    }
+
     pub(super) fn apply_progress(
         &self,
         progress: &mut PlaybackRuntimeProgress,
@@ -201,6 +211,10 @@ mod tests {
         assert_eq!(progress.track_total_frames, Some(3_000));
         assert_eq!(progress.progress, Some(901.0 / 3_000.0));
         assert_eq!(timeline.source_progress(801), 1_501.0 / 3_000.0);
+        // A 100 to 150 BPM audition crosses source frames about 1.5 times as fast.
+        let (frame, rate) = timeline.source_motion(801.0, 12_000.0);
+        assert!((frame - 1_501.0).abs() < 1e-6);
+        assert!((rate - 12_000.0 * 1_201.0 / 801.0).abs() < 1e-6);
 
         let endpoint =
             PlaybackRuntimeTempoSpan::new("original.wav".into(), tempo.prepared, 3_000, 1_501)

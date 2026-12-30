@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::SamplesBuffer;
 use crate::async_decode::AsyncDecodeDiagnostics;
+use crate::fade::FadeOutHandle;
 use crate::source::supports_band_limited_rate_conversion;
 use crate::telemetry;
 use crate::timebase::{frames_to_seconds, seconds_to_frames_round};
@@ -292,6 +293,10 @@ impl AudioPlayer {
                     let offset = frame.saturating_sub(requested_plan.start_frame());
                     self.loop_offset_frames = Some(offset);
                     self.loop_offset = Some(frames_to_seconds(offset, sample_rate));
+                    self.rendered_base = self
+                        .fade_out
+                        .as_ref()
+                        .map_or(0, FadeOutHandle::rendered_frames);
                 }
             }
             self.looping = looped;
@@ -342,6 +347,10 @@ impl AudioPlayer {
             resolve_retarget_plan(&requested_plan, decision);
         playback_span.update_from_plan(&plan, seek_frame, metronome);
         self.finish_span_playback(&plan, Some(progress_offset_frames));
+        self.rendered_base = self
+            .fade_out
+            .as_ref()
+            .map_or(0, FadeOutHandle::rendered_frames);
         self.active_playback_span = Some(playback_span);
         self.active_metronome = metronome;
         Ok(())
@@ -824,6 +833,7 @@ impl AudioPlayer {
         self.looping = span.looped();
         self.loop_offset = offset_frames.map(|frames| frames_to_seconds(frames, sample_rate));
         self.loop_offset_frames = offset_frames;
+        self.rendered_base = 0;
         self.track_duration = Some(frames_to_seconds(span.track_frames(), sample_rate));
         self.track_total_frames = Some(span.track_frames());
         self.sample_rate = Some(sample_rate);
@@ -856,7 +866,7 @@ impl AudioPlayer {
     }
 
     fn prepare_async_source<S: Source + 'static>(
-        &self,
+        &mut self,
         source: S,
     ) -> (AsyncSource<S>, Option<Arc<AsyncDecodeDiagnostics>>) {
         let mut source =
@@ -865,6 +875,7 @@ impl AudioPlayer {
             self.stream_policy.prefill_duration,
             self.stream_policy.prefill_timeout,
         );
+        self.track_decode_silence(source.silent_frames());
         let diagnostics = if telemetry::playback_telemetry_enabled() {
             source.attach_diagnostics(self.current_source_kind(), prefilled_samples, &self.output)
         } else {

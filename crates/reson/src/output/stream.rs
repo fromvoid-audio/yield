@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use cpal::traits::HostTrait;
 use tracing::info;
 
+use super::clock::OutputClock;
 use super::discovery::{resolve_device, resolve_host};
 use super::{AudioOutputConfig, AudioOutputError, ResolvedOutput};
 use crate::device::device_label;
@@ -129,6 +130,7 @@ fn open_stream_with_resolved_config(
     let clear_pending = Arc::new(AtomicBool::new(false));
     let command_generation = Arc::new(AtomicU64::new(1));
     let closed = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(OutputClock::new());
     #[cfg(test)]
     let callback_probe = Arc::new(CallbackProbe::new());
 
@@ -150,6 +152,7 @@ fn open_stream_with_resolved_config(
         clear_pending.clone(),
         command_generation.clone(),
         closed.clone(),
+        Arc::clone(&clock),
         #[cfg(test)]
         Arc::clone(&callback_probe),
     ) {
@@ -185,6 +188,7 @@ fn open_stream_with_resolved_config(
                 clear_pending.clone(),
                 command_generation.clone(),
                 closed.clone(),
+                Arc::clone(&clock),
                 #[cfg(test)]
                 Arc::clone(&callback_probe),
             )
@@ -220,6 +224,7 @@ fn open_stream_with_resolved_config(
         error_receiver,
         clear_pending,
         command_generation,
+        clock,
         #[cfg(test)]
         callback_probe,
     )?;

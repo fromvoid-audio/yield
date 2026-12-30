@@ -271,7 +271,8 @@ The waveform now draws a pale playback cursor using the optional semantic
 `waveform_playhead` color. It maps engine elapsed time into the actual preview
 duration for the current zero-start one-shot transport, then hides outside the
 preview. Interpolation is bounded to 80 ms between received samples; disabled
-animation uses sampled positions. Stop, cancellation, errors, completion, and
+animation uses sampled positions. (Superseded: see "Playhead timing contract" in
+`GPUI_ARCHITECTURE.md`.) Stop, cancellation, errors, completion, and
 selection/source changes clear the cursor. Progress polling drains responses
 before scheduling the next request and remains inactive when transport is idle.
 The overlay does not invalidate cached waveform geometry.

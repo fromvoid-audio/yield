@@ -1043,6 +1043,23 @@ impl Browser {
         cx.notify();
     }
 
+    /// Open the output device ahead of the first play, once settings name the device.
+    ///
+    /// Waking an idle device can take seconds, which would otherwise delay the first sound.
+    pub(crate) fn prepare_audio_output(&mut self, cx: &mut Context<Self>) {
+        self.audio_output_prepare_requested = true;
+        self.open_prepared_audio_output(cx);
+    }
+
+    pub(super) fn open_prepared_audio_output(&mut self, cx: &mut Context<Self>) {
+        if !self.preferences.loaded() || !std::mem::take(&mut self.audio_output_prepare_requested) {
+            return;
+        }
+        if self.playback.is_none() {
+            self.begin_audio_output_open(cx);
+        }
+    }
+
     pub(super) fn begin_audio_output_open(&mut self, cx: &mut Context<Self>) {
         if self.audio_output_open_task.is_some() {
             return;

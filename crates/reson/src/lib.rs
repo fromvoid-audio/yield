@@ -64,8 +64,8 @@ pub use output::{
 #[cfg(feature = "native-audio")]
 pub use player::{
     AudioPlayer, EditFadeRange, FadeParams, MetronomeSound, PlaybackChannelLayout,
-    PlaybackMetronomeConfig, PlaybackMetronomeMix, PlaybackRequestId, PlaybackRuntime,
-    PlaybackRuntimeCancellation, PlaybackRuntimeConfig, PlaybackRuntimeEvent,
+    PlaybackMetronomeConfig, PlaybackMetronomeMix, PlaybackPosition, PlaybackRequestId,
+    PlaybackRuntime, PlaybackRuntimeCancellation, PlaybackRuntimeConfig, PlaybackRuntimeEvent,
     PlaybackRuntimeEventIter, PlaybackRuntimeEventReceiver, PlaybackRuntimeEventRecvError,
     PlaybackRuntimeEventRecvTimeoutError, PlaybackRuntimeGainNormalization, PlaybackRuntimeHandle,
     PlaybackRuntimeMode, PlaybackRuntimeProgress, PlaybackRuntimeReplacePolicy,

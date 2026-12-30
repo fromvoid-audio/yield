@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, Instant};
 
 use cpal::traits::DeviceTrait;
 use cpal::{FromSample, SizedSample};
@@ -12,6 +13,7 @@ use crate::output::callback::CallbackProbe;
 #[cfg(not(test))]
 use crate::output::callback::process_audio_callback;
 use crate::output::callback::{CallbackState, SOURCE_CAPACITY, SourceEntry, StreamCommand};
+use crate::output::clock::OutputClock;
 
 const STREAM_ERROR_CAPACITY: usize = 16;
 
@@ -35,6 +37,7 @@ pub(super) fn build_stream_with_state(
     clear_pending: Arc<AtomicBool>,
     command_generation: Arc<AtomicU64>,
     closed: Arc<AtomicBool>,
+    clock: Arc<OutputClock>,
     #[cfg(test)] callback_probe: Arc<CallbackProbe>,
 ) -> Result<BuiltStreamState, cpal::BuildStreamError> {
     const COMMAND_QUEUE_CAPACITY: usize = 512;
@@ -63,72 +66,84 @@ pub(super) fn build_stream_with_state(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::F64 => build_typed_output_stream::<f64>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::I8 => build_typed_output_stream::<i8>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::I16 => build_typed_output_stream::<i16>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::I24 => build_typed_output_stream::<cpal::I24>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::I32 => build_typed_output_stream::<i32>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::I64 => build_typed_output_stream::<i64>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::U8 => build_typed_output_stream::<u8>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::U16 => build_typed_output_stream::<u16>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::U24 => build_typed_output_stream::<cpal::U24>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::U32 => build_typed_output_stream::<u32>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         cpal::SampleFormat::U64 => build_typed_output_stream::<u64>(
             device,
             stream_config,
             callback_state,
+            clock,
             stream_error_sender.clone(),
         )?,
         format => {
@@ -137,6 +152,7 @@ pub(super) fn build_stream_with_state(
                 device,
                 stream_config,
                 callback_state,
+                clock,
                 stream_error_sender.clone(),
             )?
         }
@@ -156,19 +172,31 @@ fn build_typed_output_stream<T>(
     device: &cpal::Device,
     stream_config: &cpal::StreamConfig,
     mut callback_state: CallbackState,
+    clock: Arc<OutputClock>,
     stream_error_sender: mpsc::SyncSender<String>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     T: SizedSample + FromSample<f32>,
     f32: FromSample<T>,
 {
+    let channels = usize::from(stream_config.channels.max(1));
+    let sample_rate = f64::from(stream_config.sample_rate.max(1));
     device.build_output_stream(
         stream_config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            #[cfg(test)]
-            callback_state.process_measured(data);
-            #[cfg(not(test))]
-            process_audio_callback(&mut callback_state, data);
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            // The backend reports how far ahead of the callback its audio plays.
+            let timestamp = info.timestamp();
+            let output_latency = timestamp
+                .playback
+                .duration_since(&timestamp.callback)
+                .unwrap_or_default();
+            let buffer = Duration::from_secs_f64((data.len() / channels) as f64 / sample_rate);
+            clock.render(Instant::now() + output_latency + buffer, || {
+                #[cfg(test)]
+                callback_state.process_measured(data);
+                #[cfg(not(test))]
+                process_audio_callback(&mut callback_state, data);
+            });
         },
         move |err| {
             let message = format!("Audio output stream error: {err}");

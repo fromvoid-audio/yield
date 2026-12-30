@@ -85,3 +85,24 @@ fn edge_fade_tracks_frames_for_multichannel() {
     // Halfway through the clip should still be fully audible (no early fade-out).
     assert!(samples[1_000] > 0.5);
 }
+
+#[test]
+fn fade_out_handle_reports_rendered_frames_and_unrendered_sources() {
+    let source = || crate::SamplesBuffer::new(2, 8, vec![1.0_f32; 6]);
+    let handle = FadeOutHandle::new();
+    let mut playing = FadeOutOnRequest::new(source(), handle.clone());
+    assert!(handle.is_waiting_for_output());
+    playing.next();
+    assert_eq!(
+        handle.rendered_frames(),
+        0,
+        "a frame is complete on its last channel"
+    );
+    playing.next();
+    assert_eq!(handle.rendered_frames(), 1);
+    assert!(!handle.is_waiting_for_output());
+
+    let discarded = FadeOutHandle::new();
+    drop(FadeOutOnRequest::new(source(), discarded.clone()));
+    assert!(!discarded.is_waiting_for_output());
+}

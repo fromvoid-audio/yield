@@ -641,6 +641,7 @@ impl Browser {
                 self.start_playback_runtime(intent, cx);
             }
         }
+        self.open_prepared_audio_output(cx);
 
         let preserve_inflight_theme =
             self.theme_load.pending_path.is_some() && !self.preferences.has_pending_theme_patch();

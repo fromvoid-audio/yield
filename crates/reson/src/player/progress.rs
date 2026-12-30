@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use super::super::fade::FadeOutHandle;
 use super::super::routing::{duration_from_secs_f32, duration_mod};
 use super::super::timebase::duration_for_frames;
 use super::super::timebase::duration_to_frames_floor;
@@ -64,7 +65,14 @@ impl AudioPlayer {
 
     /// True while the sink is still playing the queued audio.
     pub fn is_playing(&self) -> bool {
-        self.stream.active_source_count() > 0 && self.started_at.is_some()
+        // The callback publishes the active count, so a source that is still
+        // queued for its first buffer has to be recognized separately.
+        self.started_at.is_some()
+            && (self.stream.active_source_count() > 0
+                || self
+                    .fade_out
+                    .as_ref()
+                    .is_some_and(FadeOutHandle::is_waiting_for_output))
     }
 
     /// Wall-clock elapsed time since the current playback span was started.

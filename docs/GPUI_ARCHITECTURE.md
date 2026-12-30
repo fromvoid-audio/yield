@@ -473,6 +473,26 @@ at dispatch, including missing or nonfinite progress, rather than using the UI
 cursor. This contract applies to one-shot and looped playback. Invalid or unchanged
 editor drafts do not submit transport changes.
 
+## Playhead timing contract
+
+The playhead shows what is being heard. Each output callback publishes when its
+buffer finishes playing, using the latency reported by the audio backend, and the
+playback runtime combines that with the frames rendered from the active source,
+less any silence substituted while the decoder was behind. Progress snapshots
+carry the result as `PlaybackPosition`: a position, its time, and its speed. The
+browser evaluates it for every drawn frame, so the 80 ms progress poll corrects the
+playhead but does not pace or delay it. Extrapolation stops after 400 ms without a
+new snapshot, and at the span end unless playback loops.
+
+`PlaybackRuntimeProgress::progress` is the position already handed to the device.
+Retargets continue from it; it leads the playhead by the queued output. A source is
+active from admission, before its first callback. Until its audio is audible the
+playhead holds at the start and the monitor polls every 8 ms.
+
+The app opens the output device once settings are loaded, because waking an idle
+device on the first play can take seconds. Backends that omit device latency, such
+as Bluetooth headphones through cpal's CoreAudio host, still play later than drawn.
+
 ## Played-range observation contract
 
 The played-range rail records observed progress for the currently loaded sample,

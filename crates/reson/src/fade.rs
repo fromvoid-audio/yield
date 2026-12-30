@@ -134,13 +134,38 @@ where
 #[derive(Clone)]
 pub(crate) struct FadeOutHandle {
     requested_frames: Arc<std::sync::atomic::AtomicU32>,
+    rendered: Arc<RenderedOutput>,
+}
+
+/// Progress of one admitted source, published by the audio callback.
+#[derive(Default)]
+struct RenderedOutput {
+    frames: std::sync::atomic::AtomicU64,
+    released: std::sync::atomic::AtomicBool,
 }
 
 impl FadeOutHandle {
     pub(crate) fn new() -> Self {
         Self {
             requested_frames: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            rendered: Arc::default(),
         }
+    }
+
+    /// Return the complete output frames rendered from this source.
+    pub(crate) fn rendered_frames(&self) -> u64 {
+        self.rendered
+            .frames
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Return whether the source is queued but the device has not rendered it yet.
+    pub(crate) fn is_waiting_for_output(&self) -> bool {
+        self.rendered_frames() == 0
+            && !self
+                .rendered
+                .released
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn request_fade_out_frames(&self, frames: u32) {
@@ -158,7 +183,7 @@ impl FadeOutHandle {
 
 pub(crate) struct FadeOutOnRequest<S> {
     inner: S,
-    handle: FadeOutHandle,
+    handle: ReleaseOnDrop,
     sample_rate: u32,
     channels: u16,
     samples_emitted: u64,
@@ -166,6 +191,18 @@ pub(crate) struct FadeOutOnRequest<S> {
     fade_start_frame: u64,
     fade_total_frames: u32,
     fading: bool,
+}
+
+/// Marks a source as finished even if the callback never rendered it.
+struct ReleaseOnDrop(FadeOutHandle);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0
+            .rendered
+            .released
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 impl<S> FadeOutOnRequest<S>
@@ -177,7 +214,7 @@ where
         let channels = inner.channels();
         Self {
             inner,
-            handle,
+            handle: ReleaseOnDrop(handle),
             sample_rate,
             channels,
             samples_emitted: 0,
@@ -203,7 +240,7 @@ where
             return;
         }
         if self.pending_frames.is_none() {
-            self.pending_frames = self.handle.take_requested_frames();
+            self.pending_frames = self.handle.0.take_requested_frames();
         }
         if self.pending_frames.is_none() || !self.is_frame_boundary() {
             return;
@@ -254,6 +291,13 @@ where
         let sample = self.inner.next()?;
         let factor = self.fade_factor();
         self.samples_emitted = self.samples_emitted.saturating_add(1);
+        if self.is_frame_boundary() {
+            self.handle
+                .0
+                .rendered
+                .frames
+                .store(self.current_frame(), std::sync::atomic::Ordering::Relaxed);
+        }
         Some(sample * factor)
     }
 }

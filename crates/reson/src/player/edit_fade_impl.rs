@@ -564,7 +564,8 @@ mod tests {
         let writer = handle.clone();
         let update_thread = thread::spawn(move || {
             for index in 0..20_000 {
-                let start = index as f32 / 20_000.0;
+                // Keep the range end below 1.0, where it would be clamped.
+                let start = index as f32 / 20_000.0 * 0.75;
                 writer.update(
                     Some(EditFadeRange::new(
                         start,

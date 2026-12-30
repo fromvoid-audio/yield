@@ -196,6 +196,7 @@ pub fn run(initial_root: Option<PathBuf>) {
                 }
                 let view = cx.new(|cx| browser::Browser::new_window(window, cx));
                 window.focus(&view.read(cx).focus_handle(cx));
+                view.update(cx, |view, cx| view.prepare_audio_output(cx));
                 if let Some(root) = initial_root {
                     view.update(cx, |view, cx| view.start_scan(root, cx));
                 }
