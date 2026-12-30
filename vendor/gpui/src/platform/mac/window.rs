@@ -65,6 +65,8 @@ thread_local! {
     // Keep the native event position scoped to sendEvent so GPUI's hit testing sees that press.
     static MOUSE_POSITION_FOR_EVENT: Cell<Option<(usize, NSPoint)>> = const { Cell::new(None) };
     static EXPLICIT_WINDOW_DRAG_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    // The window that reports itself movable while AppKit builds or validates its zoom menu.
+    static WINDOW_MENU_MOVABLE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 fn window_drag_trace_enabled() -> bool {
@@ -343,6 +345,25 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             } else {
                 send_window_event as extern "C" fn(&Object, Sel, id)
             },
+        );
+
+        decl.add_method(
+            sel!(isMovable),
+            window_is_movable as extern "C" fn(&Object, Sel) -> BOOL,
+        );
+        // This selector is private, so only override it on systems that provide it.
+        if superclass
+            .instance_method(sel!(_windowTilingMenu))
+            .is_some()
+        {
+            decl.add_method(
+                sel!(_windowTilingMenu),
+                window_tiling_menu as extern "C" fn(&Object, Sel) -> id,
+            );
+        }
+        decl.add_method(
+            sel!(validateUserInterfaceItem:),
+            validate_window_interface_item as extern "C" fn(&Object, Sel, id) -> BOOL,
         );
 
         decl.add_method(
@@ -1928,6 +1949,50 @@ fn configure_native_window_idle_movement(native_window: id, requested_movable: b
     }
 }
 
+/// Runs `callback` while `native_window` reports `requested_movable` from `isMovable`.
+///
+/// AppKit omits tiling and display moves from the zoom button's menu when a window is immovable,
+/// which transparent windows are while idle. Changing only the reported value, and only for the
+/// menu query, leaves the WindowServer unable to start an implicit titlebar drag.
+fn with_window_menu_movability<R>(
+    native_window: id,
+    requested_movable: bool,
+    callback: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WINDOW_MENU_MOVABLE.with(|current| current.set(self.0));
+        }
+    }
+
+    let reported = requested_movable.then_some(native_window as usize);
+    let _restore = Restore(WINDOW_MENU_MOVABLE.with(|current| current.replace(reported)));
+    callback()
+}
+
+extern "C" fn window_is_movable(this: &Object, _: Sel) -> BOOL {
+    let native_window = this as *const Object as usize;
+    if WINDOW_MENU_MOVABLE.with(Cell::get) == Some(native_window) {
+        return YES;
+    }
+    unsafe { msg_send![super(this, class!(NSWindow)), isMovable] }
+}
+
+extern "C" fn window_tiling_menu(this: &Object, _: Sel) -> id {
+    let requested_movable = unsafe { get_window_state(this) }.lock().requested_movable;
+    with_window_menu_movability(this as *const Object as id, requested_movable, || unsafe {
+        msg_send![super(this, class!(NSWindow)), _windowTilingMenu]
+    })
+}
+
+extern "C" fn validate_window_interface_item(this: &Object, _: Sel, item: id) -> BOOL {
+    let requested_movable = unsafe { get_window_state(this) }.lock().requested_movable;
+    with_window_menu_movability(this as *const Object as id, requested_movable, || unsafe {
+        msg_send![super(this, class!(NSWindow)), validateUserInterfaceItem: item]
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NativeMouseDownAction {
     MoveWindow,
@@ -2423,6 +2488,11 @@ pub(crate) fn run_native_window_selector_probe() -> std::result::Result<(), &'st
         }
         let _: () = msg_send![window, release];
 
+        if let Err(error) = probe_window_menu_movability(frame, style) {
+            let _: () = msg_send![pool, drain];
+            return Err(error);
+        }
+
         let opaque_style = NSWindowStyleMask::NSTitledWindowMask;
         let opaque_window = NSWindow::alloc(nil)
             .initWithContentRect_styleMask_backing_defer_screen_(
@@ -2453,6 +2523,69 @@ pub(crate) fn run_native_window_selector_probe() -> std::result::Result<(), &'st
         }
     }
 
+    Ok(())
+}
+
+/// Checks that the zoom menu sees a movable window while the window itself stays immovable.
+#[cfg(feature = "native-window-selector-test")]
+unsafe fn probe_window_menu_movability(
+    frame: NSRect,
+    style: NSWindowStyleMask,
+) -> std::result::Result<(), &'static str> {
+    unsafe fn menu_offers(menu: id, action: Sel) -> bool {
+        unsafe {
+            let items: id = msg_send![menu, itemArray];
+            let count: NSUInteger = msg_send![items, count];
+            (0..count).any(|index| {
+                let item: id = msg_send![items, objectAtIndex: index];
+                let item_action: *const c_void = msg_send![item, action];
+                let submenu: id = msg_send![item, submenu];
+                item_action == action.as_ptr()
+                    || (!submenu.is_null() && menu_offers(submenu, action))
+            })
+        }
+    }
+    unsafe fn offers_tiling(window: id) -> bool {
+        unsafe { menu_offers(msg_send![window, _windowTilingMenu], sel!(_zoomLeft:)) }
+    }
+
+    unsafe {
+        let Some(mut declaration) =
+            ClassDecl::new("YieldWindowMenuRegressionWindow", class!(NSWindow))
+        else {
+            return Err("could not declare window menu regression window");
+        };
+        declaration.add_method(
+            sel!(isMovable),
+            window_is_movable as extern "C" fn(&Object, Sel) -> BOOL,
+        );
+        let window: id = msg_send![declaration.register(), alloc];
+        let window: id = msg_send![window, initWithContentRect: frame
+            styleMask: style
+            backing: NSBackingStoreBuffered
+            defer: NO];
+        if window.is_null() {
+            return Err("AppKit returned a nil window menu regression window");
+        }
+        let _: () = msg_send![window, setTitlebarAppearsTransparent: YES];
+        configure_native_window_idle_movement(window, true);
+
+        let scoped = with_window_menu_movability(window, true, || native_window_is_movable(window));
+        let fixed = with_window_menu_movability(window, false, || native_window_is_movable(window));
+        let idle = native_window_is_movable(window);
+        let has_tiling_menu: BOOL = msg_send![window, respondsToSelector: sel!(_windowTilingMenu)];
+        let tiling_restored = has_tiling_menu != YES
+            || !offers_tiling(window)
+                && with_window_menu_movability(window, true, || offers_tiling(window));
+        let _: () = msg_send![window, release];
+
+        if !scoped || fixed || idle {
+            return Err("window menu movability leaked outside its query");
+        }
+        if !tiling_restored {
+            return Err("zoom menu does not offer window tiling");
+        }
+    }
     Ok(())
 }
 
