@@ -8921,6 +8921,85 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn owner_rebinds_only_the_same_reserve_after_volume_device_renumbering() {
+        const OLD_DEVICE: u64 = 4_000_000_000;
+        let fixture = fixture("journal-owner-reserve-renumbered");
+        let registry_path = fixture_volume_registry(&fixture);
+        let journal_root = fixture.owner.profile_root().join("operation_journal");
+        let reserve_path =
+            journal_root.join(super::super::capacity_reserve_namespace::RESERVE_FILE_NAME);
+        let bootstrap = || {
+            let store = OperationJournalStore::open(&fixture.owner).expect("journal store");
+            let volume_owner = store
+                .acquire_profile_journal_volume_owner(Some(&registry_path))
+                .expect("profile volume owner");
+            let volume = volume_owner.volume().clone();
+            store
+                .bootstrap_profile_journal_reserve(&volume_owner, Some(&registry_path))
+                .map(|_reserve| {
+                    store
+                        .test_reserve_bootstrap_snapshot(&volume)
+                        .expect("bootstrap snapshot")
+                })
+                .map_err(|error| error.to_string())
+        };
+        let store_previous_device = || {
+            let connection = rusqlite::Connection::open(journal_root.join("journal.sqlite3"))
+                .expect("journal database");
+            let columns = ["profile_identity", "root_identity", "file_identity"];
+            for column in columns {
+                let table = "operation_journal_recovery_reserve_binding";
+                let identity: String = connection
+                    .query_row(&format!("SELECT {column} FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .expect("stored identity");
+                let renumbered =
+                    crate::filesystem_identity::identity_with_device(&identity, OLD_DEVICE)
+                        .expect("renumbered identity");
+                connection
+                    .execute(
+                        &format!("UPDATE {table} SET {column} = ?1, volume_device = ?2"),
+                        rusqlite::params![renumbered, OLD_DEVICE.to_string()],
+                    )
+                    .expect("store previous device number");
+            }
+            // A new device number starts a new volume lock, so generations are not comparable.
+            connection
+                .execute(
+                    "UPDATE operation_journal_recovery_reserve_binding SET owner_generation = 12",
+                    [],
+                )
+                .expect("store previous generation");
+        };
+
+        let original = bootstrap().expect("fresh reserve");
+        store_previous_device();
+        assert_eq!(bootstrap().expect("rebind the same reserve"), original);
+
+        store_previous_device();
+        fs::rename(&reserve_path, reserve_path.with_extension("displaced"))
+            .expect("displace reserve");
+        fs::write(&reserve_path, b"replacement").expect("replace reserve");
+        bootstrap().expect_err("a replaced reserve must not be adopted");
+        assert_eq!(
+            fs::read(&reserve_path).expect("replacement is untouched"),
+            b"replacement"
+        );
+        let store = OperationJournalStore::open(&fixture.owner).expect("journal store");
+        let old_volume = crate::durable_capacity::VolumeIdentity { device: OLD_DEVICE };
+        assert!(
+            store
+                .test_reserve_bootstrap_snapshot(&old_volume)
+                .expect("refused snapshot")
+                .0
+                .is_some(),
+            "a refused rebind must leave the stored binding unchanged"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn owner_refreshes_live_descriptor_facts_without_qualifying_admission() {
         let fixture = fixture("journal-owner-live-descriptor-refresh");
         let registry_path = fixture_volume_registry(&fixture);

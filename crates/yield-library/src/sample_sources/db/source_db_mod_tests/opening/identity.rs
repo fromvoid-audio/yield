@@ -685,6 +685,84 @@ fn source_database_identity_lease_rejects_unexpired_reclaim() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn source_database_identity_lease_survives_volume_device_renumbering() {
+    const IDENTITY_COLUMNS: [&str; 6] = [
+        "media_root_identity",
+        "database_root_identity",
+        "database_identity",
+        "source_lock_identity",
+        "profile_root_identity",
+        "profile_lock_identity",
+    ];
+    let app_root = tempdir().expect("app root");
+    let source_root = tempdir().expect("source root");
+    let database_root = tempdir().expect("database root");
+    let app_root_path = std::fs::canonicalize(app_root.path()).expect("canonical app root");
+    let _app_root_guard = AppRootGuard::set(app_root_path).expect("app root override");
+    let profile_guard = WritableProfileGuard::acquire_current().expect("profile owner");
+    let open = || {
+        SourceDatabase::open_for_source_write_with_profile_guard(
+            source_root.path(),
+            &profile_guard,
+            database_root.path(),
+        )
+    };
+    let identities = |connection: &Connection| {
+        IDENTITY_COLUMNS.map(|column| {
+            connection
+                .query_row(&format!("SELECT {column} FROM source_lease"), [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .expect("stored lease identity")
+        })
+    };
+    drop(open().expect("initial source database"));
+
+    let connection =
+        Connection::open(database_root.path().join(DB_FILE_NAME)).expect("lease row database");
+    let live = identities(&connection);
+    for (column, identity) in IDENTITY_COLUMNS.iter().zip(&live) {
+        let renumbered = crate::filesystem_identity::identity_with_device(identity, 4_000_000_000)
+            .expect("renumbered identity");
+        connection
+            .execute(
+                &format!("UPDATE source_lease SET {column} = ?1"),
+                [renumbered],
+            )
+            .expect("store identity from the previous device number");
+    }
+    // An unclean exit before the reboot leaves an expired active row for the same profile.
+    connection
+        .execute(
+            "UPDATE source_lease SET state = 'active', released_at = NULL, expires_at = acquired_at",
+            [],
+        )
+        .expect("expire active lease");
+    drop(connection);
+
+    let database = open().expect("same source objects reopen on a renumbered device");
+    assert_eq!(identities(&database.connection), live);
+    drop(database);
+
+    let connection =
+        Connection::open(database_root.path().join(DB_FILE_NAME)).expect("lease row database");
+    connection
+        .execute(
+            "UPDATE source_lease SET media_root_identity = 'unix:4000000000:1:1'",
+            [],
+        )
+        .expect("store a different media root");
+    drop(connection);
+    assert!(matches!(
+        open()
+            .err()
+            .expect("a different source root must be refused"),
+        SourceDbError::SourceLease(SourceLeaseError::SourceRootReplaced { .. })
+    ));
+}
+
 #[test]
 fn source_database_identity_lease_rejects_foreign_expired_reclaim() {
     let app_root = tempdir().expect("app root");

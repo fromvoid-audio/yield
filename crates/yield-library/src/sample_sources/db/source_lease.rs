@@ -15,7 +15,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::app_dirs::{ProfileOwnershipError, WritableProfileGuard};
-use crate::filesystem_identity::stable_filesystem_identity_from_open_file;
+use crate::filesystem_identity::{
+    is_renumbered_identity, stable_filesystem_identity_from_open_file,
+};
 
 use super::file_ops_journal::BoundDatabaseRoot;
 use super::source_authority::SourceEffectGate;
@@ -1037,6 +1039,7 @@ impl SourceLease {
         validate_lease_row(&updated, self.database_file_binding.path())?;
         validate_row_source_identities(
             &updated,
+            |stored, live| stored == live,
             new_media_root.identity(),
             self.database_root.identity(),
             self.database_file_binding.identity(),
@@ -1414,6 +1417,7 @@ impl SourceLease {
         validate_lease_row(row, self.database_file_binding.path())?;
         validate_row_source_identities(
             row,
+            |stored, live| stored == live,
             self.media_root.identity(),
             self.database_root.identity(),
             self.database_file_binding.identity(),
@@ -1607,8 +1611,12 @@ fn next_epoch(
         return Ok(1);
     };
     validate_lease_row(row, database_file_binding.path())?;
+    // Reacquisition alone tolerates a renumbered device. The caller then stores the live
+    // identities, so every fence on the acquired lease remains exact.
+    let matches = |stored: &str, live: &str| stored == live || is_renumbered_identity(stored, live);
     validate_row_source_identities(
         row,
+        matches,
         media_root.identity(),
         reservation.database_root.identity(),
         database_file_binding.identity(),
@@ -1627,9 +1635,13 @@ fn next_epoch(
                 reason: "lease epoch overflow",
             });
     }
-    if row.profile_root_identity != profile_guard.profile_root_identity()
-        || row.profile_lock_identity != profile_guard.profile_lock_identity()
-    {
+    if !matches(
+        &row.profile_root_identity,
+        profile_guard.profile_root_identity(),
+    ) || !matches(
+        &row.profile_lock_identity,
+        profile_guard.profile_lock_identity(),
+    ) {
         return Err(SourceLeaseError::LivenessUnverified {
             path: database_file_binding.path().to_path_buf(),
             reason: "expired lease belongs to another profile owner",
@@ -1651,6 +1663,7 @@ fn next_epoch(
 
 fn validate_row_source_identities(
     row: &LeaseRow,
+    matches: impl Fn(&str, &str) -> bool,
     media_root_identity: &str,
     database_root_identity: &str,
     database_identity: &str,
@@ -1660,24 +1673,24 @@ fn validate_row_source_identities(
     database_path: &Path,
     source_lock_path: &Path,
 ) -> Result<(), SourceLeaseError> {
-    if row.media_root_identity != media_root_identity {
+    if !matches(&row.media_root_identity, media_root_identity) {
         return Err(SourceLeaseError::SourceRootReplaced {
             path: media_root_path.to_path_buf(),
         });
     }
-    if row.database_root_identity != database_root_identity {
+    if !matches(&row.database_root_identity, database_root_identity) {
         return Err(SourceLeaseError::DatabaseRootReplaced {
             path: database_root_path.to_path_buf(),
         });
     }
-    if row.database_identity != database_identity {
+    if !matches(&row.database_identity, database_identity) {
         return Err(SourceLeaseError::DatabaseIdentity(
             SourceDatabaseIdentityError::Replaced {
                 path: database_path.to_path_buf(),
             },
         ));
     }
-    if row.source_lock_identity != source_lock_identity {
+    if !matches(&row.source_lock_identity, source_lock_identity) {
         return Err(SourceLeaseError::SidecarReplaced {
             path: source_lock_path.to_path_buf(),
         });
