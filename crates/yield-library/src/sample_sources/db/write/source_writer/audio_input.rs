@@ -46,7 +46,7 @@ impl SourceWriter {
                 identity: &target.scope_id,
                 hash: &target.content_generation,
             },
-            FEATURE_INPUT_MAX_BYTES,
+            Some(FEATURE_INPUT_MAX_BYTES),
         )
     }
 
@@ -63,7 +63,7 @@ impl SourceWriter {
             expected,
             relative,
             DigestRequirement::Verified,
-            FEATURE_INPUT_MAX_BYTES,
+            Some(FEATURE_INPUT_MAX_BYTES),
         )
     }
 
@@ -78,17 +78,18 @@ impl SourceWriter {
             expected,
             relative,
             DigestRequirement::Verified,
-            TRANSIENT_STREAM_MAX_BYTES,
+            Some(TRANSIENT_STREAM_MAX_BYTES),
         )
     }
 
-    // Metadata custody needs the same identity checks without a PCM read budget.
+    // Metadata custody needs the same identity checks without a PCM read budget. It reads no
+    // audio, so concurrent analysis must not make authored tempo requests fail as busy.
     pub(super) fn hold_playmark_tempo_input(
         &self,
         expected: &SourceRevision,
         relative: &RootRelativePath,
     ) -> Result<SourceFeatureInput, SourceWriterError> {
-        self.prepare_audited_audio_input(expected, relative, DigestRequirement::Verified, u64::MAX)
+        self.prepare_audited_audio_input(expected, relative, DigestRequirement::Verified, None)
     }
 
     /// Hold one exact current audited entry that still lacks its scanner digest.
@@ -102,7 +103,7 @@ impl SourceWriter {
                 expected,
                 relative,
                 DigestRequirement::Pending,
-                TRANSIENT_STREAM_MAX_BYTES,
+                Some(TRANSIENT_STREAM_MAX_BYTES),
             )?,
             relative_path: relative.clone(),
         })
@@ -226,7 +227,7 @@ impl SourceWriter {
         expected: &SourceRevision,
         relative: &RootRelativePath,
         requirement: DigestRequirement<'_>,
-        byte_limit: u64,
+        read_limit: Option<u64>,
     ) -> Result<SourceFeatureInput, SourceWriterError> {
         self.validate_readiness_revision(expected)?;
         let path = normalize_relative_path(relative.as_path())?;
@@ -235,7 +236,7 @@ impl SourceWriter {
                 "audio input path differs from its manifest key",
             ));
         }
-        self.hold_audio_input(expected, &path, requirement, byte_limit)
+        self.hold_audio_input(expected, &path, requirement, read_limit)
     }
 
     /// Confirm that a computed read still belongs to this exact owner, audit and file.
@@ -250,12 +251,14 @@ impl SourceWriter {
         Ok(input.validate()?)
     }
 
+    /// Hold one manifest entry. `read_limit` bounds encoded audio reads and takes a shared read
+    /// permit; `None` holds file identity only.
     fn hold_audio_input(
         &self,
         revision: &SourceRevision,
         path: &str,
         requirement: DigestRequirement<'_>,
-        byte_limit: u64,
+        read_limit: Option<u64>,
     ) -> Result<SourceFeatureInput, SourceWriterError> {
         let relative = RootRelativePath::try_from_path(path.into())
             .map_err(|_| SourceWriterError::InvalidRequest("invalid audio input path"))?;
@@ -278,7 +281,7 @@ impl SourceWriter {
             .map_err(map_sql_error)?;
         let size = u64::try_from(size)
             .map_err(|_| SourceWriterError::InvalidRequest("invalid audio input size"))?;
-        if size > byte_limit {
+        if read_limit.is_some_and(|limit| size > limit) {
             return Err(InputError::ByteLimit.into());
         }
         match (&requirement, &content) {
@@ -292,7 +295,7 @@ impl SourceWriter {
             }
             _ => {}
         }
-        let permit = InputPermit::acquire()?;
+        let read_permit = read_limit.map(|_| InputPermit::acquire()).transpose()?;
         let fence = self.database.source_publication_fence()?;
         let root = self
             .database
@@ -316,7 +319,7 @@ impl SourceWriter {
             size,
             modified,
             content,
-            _permit: permit,
+            read_permit,
         };
         input.validate()?;
         Ok(input)
