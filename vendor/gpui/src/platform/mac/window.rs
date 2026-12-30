@@ -1888,6 +1888,36 @@ fn native_window_uses_explicit_control_drag(native_window: id) -> bool {
     }
 }
 
+/// Whether AppKit would route a press at `position` (in window coordinates) to a traffic light.
+///
+/// The buttons sit above GPUI's full-size content, so application drag regions can extend
+/// underneath them. AppKit's own hit test stays correct when the buttons are repositioned.
+fn native_window_button_at(native_window: id, position: NSPoint) -> bool {
+    unsafe {
+        let content_view: id = msg_send![native_window, contentView];
+        // The frame view has no superview, so its `hitTest:` takes window coordinates.
+        let frame_view: id = msg_send![content_view, superview];
+        let hit_view: id = msg_send![frame_view, hitTest: position];
+        if hit_view.is_null() {
+            return false;
+        }
+        [
+            NSWindowButton::NSWindowCloseButton,
+            NSWindowButton::NSWindowMiniaturizeButton,
+            NSWindowButton::NSWindowZoomButton,
+        ]
+        .into_iter()
+        .any(|kind| {
+            let button: id = msg_send![native_window, standardWindowButton: kind];
+            if button.is_null() {
+                return false;
+            }
+            let hit: BOOL = msg_send![hit_view, isDescendantOf: button];
+            hit == YES
+        })
+    }
+}
+
 fn configure_native_window_idle_movement(native_window: id, requested_movable: bool) {
     // WindowServer can begin a titlebar move before sendEvent handles the press.
     // Keep transparent full-size windows immovable while idle, then enable native
@@ -1908,9 +1938,11 @@ enum NativeMouseDownAction {
 fn native_mouse_down_action(
     intercept_enabled: bool,
     event_type: NSEventType,
+    over_window_button: bool,
     area: Option<WindowControlArea>,
 ) -> NativeMouseDownAction {
-    if !intercept_enabled || event_type != NSEventType::NSLeftMouseDown {
+    // Traffic lights own their presses, even where an application drag region lies beneath them.
+    if !intercept_enabled || event_type != NSEventType::NSLeftMouseDown || over_window_button {
         return NativeMouseDownAction::PassThrough;
     }
 
@@ -2050,14 +2082,18 @@ unsafe fn dispatch_window_event(this: &Object, native_event: id, panel: bool) {
         );
     }
 
+    let is_window_button_press =
+        is_left_down && intercept_enabled && native_window_button_at(native_window, mouse_position);
+
     if is_left_down && intercept_enabled {
         // Recover from a missing mouse-up before beginning another gesture.
         restore_window_movable(&window_state, native_window);
 
         let area = window_control_area_for_event(native_window, mouse_position, &window_state);
-        let action = native_mouse_down_action(intercept_enabled, event_type, area);
+        let action =
+            native_mouse_down_action(intercept_enabled, event_type, is_window_button_press, area);
         window_drag_trace!(
-            "sendEvent-down-decision window={native_window:p} area={area:?} action={action:?}"
+            "sendEvent-down-decision window={native_window:p} button={is_window_button_press} area={area:?} action={action:?}"
         );
         match action {
             NativeMouseDownAction::MoveWindow => {
@@ -2153,7 +2189,12 @@ unsafe fn dispatch_window_event(this: &Object, native_event: id, panel: bool) {
             native_frame_summary(unsafe { msg_send![native_window, frame] }),
         );
     }
-    if (intercept_enabled || has_suppressed_gesture) && (is_left_down || is_left_up) {
+    // A button tracks the mouse in a nested event loop until release, so pinning the press
+    // position there would leave GPUI reading a stale cursor.
+    if !is_window_button_press
+        && (intercept_enabled || has_suppressed_gesture)
+        && (is_left_down || is_left_up)
+    {
         with_native_event_position(native_window, mouse_position, dispatch);
     } else {
         dispatch();
@@ -2300,6 +2341,9 @@ pub(crate) fn run_native_window_selector_probe() -> std::result::Result<(), &'st
 
         let frame = NSRect::new(NSPoint::new(20.0, 20.0), NSSize::new(120.0, 80.0));
         let style = NSWindowStyleMask::NSTitledWindowMask
+            | NSWindowStyleMask::NSClosableWindowMask
+            | NSWindowStyleMask::NSMiniaturizableWindowMask
+            | NSWindowStyleMask::NSResizableWindowMask
             | NSWindowStyleMask::NSFullSizeContentViewWindowMask;
         let window = NSWindow::alloc(nil).initWithContentRect_styleMask_backing_defer_screen_(
             frame,
@@ -2349,6 +2393,33 @@ pub(crate) fn run_native_window_selector_probe() -> std::result::Result<(), &'st
             let _: () = msg_send![window, release];
             let _: () = msg_send![pool, drain];
             return Err("transparent full-size selector allowed an implicit window move");
+        }
+        // Repositioned traffic lights must win over full-size content and app drag regions,
+        // while the titlebar between and beside them stays available for dragging.
+        let buttons = [
+            (NSWindowButton::NSWindowCloseButton, 16.0),
+            (NSWindowButton::NSWindowMiniaturizeButton, 39.0),
+            (NSWindowButton::NSWindowZoomButton, 62.0),
+        ]
+        .map(|(kind, x)| {
+            let button: id = msg_send![window, standardWindowButton: kind];
+            let _: () = msg_send![button, setFrameOrigin: NSPoint::new(x, 6.0)];
+            button
+        });
+        let mut button_hits_are_exact = true;
+        for button in buttons {
+            let bounds: NSRect = msg_send![button, bounds];
+            let rect: NSRect = msg_send![button, convertRect: bounds toView: nil];
+            let center_y = rect.origin.y + rect.size.height / 2.0;
+            let center = NSPoint::new(rect.origin.x + rect.size.width / 2.0, center_y);
+            let beside = NSPoint::new(rect.origin.x + rect.size.width + 4.0, center_y);
+            button_hits_are_exact &=
+                native_window_button_at(window, center) && !native_window_button_at(window, beside);
+        }
+        if !button_hits_are_exact || native_window_button_at(window, NSPoint::new(60.0, 20.0)) {
+            let _: () = msg_send![window, release];
+            let _: () = msg_send![pool, drain];
+            return Err("traffic-light presses were not separated from window dragging");
         }
         let _: () = msg_send![window, release];
 
@@ -3324,21 +3395,29 @@ mod tests {
             native_mouse_down_action(
                 true,
                 NSEventType::NSLeftMouseDown,
+                false,
                 Some(WindowControlArea::Drag),
             ),
             NativeMouseDownAction::MoveWindow
         );
         assert_eq!(
-            native_mouse_down_action(true, NSEventType::NSLeftMouseDown, None),
+            native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, None),
             NativeMouseDownAction::SuppressImplicitMove
         );
+        for area in [Some(WindowControlArea::Drag), None] {
+            assert_eq!(
+                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, true, area),
+                NativeMouseDownAction::PassThrough,
+                "traffic lights must receive presses over any application region"
+            );
+        }
         for area in [
             WindowControlArea::Close,
             WindowControlArea::Max,
             WindowControlArea::Min,
         ] {
             assert_eq!(
-                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, Some(area)),
+                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, Some(area)),
                 NativeMouseDownAction::PassThrough
             );
         }
@@ -3346,12 +3425,13 @@ mod tests {
             native_mouse_down_action(
                 true,
                 NSEventType::NSLeftMouseUp,
+                false,
                 Some(WindowControlArea::Drag),
             ),
             NativeMouseDownAction::PassThrough
         );
         assert_eq!(
-            native_mouse_down_action(false, NSEventType::NSLeftMouseDown, None),
+            native_mouse_down_action(false, NSEventType::NSLeftMouseDown, false, None),
             NativeMouseDownAction::PassThrough
         );
     }
