@@ -13,21 +13,61 @@ use super::tempo_audition::{self, TempoPlaybackLabel};
 use super::waveform::WaveformPlayRegion;
 use gpui::Context;
 use reson::{
-    PlaybackRequestId, PlaybackRuntimeEvent, PlaybackRuntimeMode, PlaybackRuntimeProgress,
-    PlaybackRuntimeReplacePolicy, PlaybackRuntimeRequest, PlaybackRuntimeSource,
-    PlaybackRuntimeSpanUpdate, PlaybackRuntimeStarted, PlaybackRuntimeStreamPolicy,
+    PlaybackPosition, PlaybackRequestId, PlaybackRuntimeEvent, PlaybackRuntimeMode,
+    PlaybackRuntimeProgress, PlaybackRuntimeReplacePolicy, PlaybackRuntimeRequest,
+    PlaybackRuntimeSource, PlaybackRuntimeSpanUpdate, PlaybackRuntimeStarted,
+    PlaybackRuntimeStreamPolicy,
 };
 use yield_core::AudioFile;
 use yield_core::PlaybackLoopPolicy;
 
 const PLAYBACK_MONITOR_INTERVAL: Duration = Duration::from_millis(80);
-const PLAYBACK_CURSOR_MAX_INTERPOLATION: Duration = PLAYBACK_MONITOR_INTERVAL;
+/// Poll quickly until the runtime reports an audible position, then settle to
+/// [`PLAYBACK_MONITOR_INTERVAL`]. Drawing does not depend on either interval.
+const PLAYBACK_START_POLL_INTERVAL: Duration = Duration::from_millis(8);
 const PLAYBACK_PROGRESS_POLL_TIMEOUT: Duration = Duration::from_millis(400);
+/// Longest time the cursor moves on its own without a newer runtime sample.
+const PLAYBACK_CURSOR_MAX_EXTRAPOLATION: Duration = PLAYBACK_PROGRESS_POLL_TIMEOUT;
 
-/// One authoritative normalized playback sample retained by the browser cursor.
+/// The latest runtime playback sample retained by the browser cursor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PlaybackCursorSample {
+    /// Normalized position heard when the sample was received.
     pub(super) ratio: f32,
+    received_at: Instant,
+    /// Audible motion from the runtime, absent until its first buffer is rendered.
+    motion: Option<PlaybackPosition>,
+}
+
+impl PlaybackCursorSample {
+    /// Hold the cursor at the start of a playback that is not audible yet.
+    fn waiting(ratio: f32, now: Instant) -> Self {
+        Self {
+            ratio,
+            received_at: now,
+            motion: None,
+        }
+    }
+
+    fn from_position(position: PlaybackPosition, now: Instant) -> Option<Self> {
+        Some(Self {
+            ratio: preview_cursor_ratio(position.progress_at(now))?,
+            received_at: now,
+            motion: Some(position),
+        })
+    }
+
+    /// Return the position heard at `now`, holding still if runtime samples stop arriving.
+    fn ratio_at(self, now: Instant) -> f32 {
+        self.motion.map_or(self.ratio, |motion| {
+            motion.progress_at(now.min(self.received_at + PLAYBACK_CURSOR_MAX_EXTRAPOLATION))
+        })
+    }
+
+    fn is_moving_at(self, now: Instant) -> bool {
+        self.motion.is_some()
+            && now.saturating_duration_since(self.received_at) < PLAYBACK_CURSOR_MAX_EXTRAPOLATION
+    }
 }
 
 /// The complete playback mode that one live retarget must apply atomically.
@@ -196,30 +236,6 @@ impl PlaybackIntent {
     }
 }
 
-/// Bounded motion between two authoritative playback samples.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PlaybackCursorInterpolation {
-    from: f32,
-    to: f32,
-    started_at: Instant,
-    duration: Duration,
-}
-
-impl PlaybackCursorInterpolation {
-    fn value_at(self, now: Instant) -> f32 {
-        if self.duration.is_zero() {
-            return self.to;
-        }
-        let elapsed = now.saturating_duration_since(self.started_at);
-        let amount = (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * amount
-    }
-
-    fn needs_sample_at(self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started_at) < self.duration
-    }
-}
-
 impl Browser {
     /// Start the bounded playback monitor when live runtime work needs polling.
     pub(super) fn ensure_playback_monitor(&mut self, cx: &mut Context<Self>) {
@@ -230,14 +246,13 @@ impl Browser {
         let generation = self.playback_monitor_generation;
         self.playback_monitor_running = true;
         self.playback_monitor_task = Some(cx.spawn(async move |this, cx| {
+            let mut interval = PLAYBACK_START_POLL_INTERVAL;
             loop {
-                cx.background_executor()
-                    .timer(PLAYBACK_MONITOR_INTERVAL)
-                    .await;
-                let keep_running = this
+                cx.background_executor().timer(interval).await;
+                let next_interval = this
                     .update(cx, |view, cx| {
                         if view.playback_monitor_generation != generation {
-                            return false;
+                            return None;
                         }
                         let before = (
                             view.playing_path.clone(),
@@ -274,14 +289,34 @@ impl Browser {
                         if !keep_running {
                             view.playback_monitor_running = false;
                         }
-                        keep_running
+                        keep_running.then(|| view.playback_monitor_interval())
                     })
-                    .unwrap_or(false);
-                if !keep_running {
-                    break;
+                    .ok()
+                    .flatten();
+                match next_interval {
+                    Some(next) => interval = next,
+                    None => break,
                 }
             }
         }));
+    }
+
+    /// Observe a newly admitted playback without waiting out the previous interval.
+    fn restart_playback_monitor(&mut self, cx: &mut Context<Self>) {
+        self.playback_monitor_running = false;
+        self.ensure_playback_monitor(cx);
+    }
+
+    fn playback_monitor_interval(&self) -> Duration {
+        let awaiting_audio = self.playing_path.is_some()
+            && self
+                .playback_cursor_sample
+                .is_none_or(|sample| sample.motion.is_none());
+        if awaiting_audio {
+            PLAYBACK_START_POLL_INTERVAL
+        } else {
+            PLAYBACK_MONITOR_INTERVAL
+        }
     }
 
     fn playback_monitor_has_work(&self) -> bool {
@@ -299,29 +334,17 @@ impl Browser {
         self.playback_cursor_ratio_at(Instant::now(), animations_enabled)
     }
 
-    /// Return whether a visible cursor interpolation still needs a UI frame.
+    /// Return whether a visible, moving cursor still needs a UI frame.
     pub(super) fn playback_cursor_animation_pending(&self, now: Instant) -> bool {
-        let Some(sample) = self.playback_cursor_sample else {
-            return false;
-        };
-        let Some(interpolation) = self.playback_cursor_interpolation else {
-            return false;
-        };
-        if !interpolation.needs_sample_at(now)
-            || preview_cursor_ratio_for_browser(self, sample.ratio).is_none()
-        {
-            return false;
-        }
-        self.playback_cursor_ratio_at(now, true).is_some()
+        self.playback_cursor_sample
+            .is_some_and(|sample| sample.is_moving_at(now))
+            && self.playback_cursor_ratio_at(now, true).is_some()
     }
 
     fn playback_cursor_ratio_at(&self, now: Instant, animations_enabled: bool) -> Option<f32> {
         let sample = self.playback_cursor_sample?;
-        preview_cursor_ratio_for_browser(self, sample.ratio)?;
         let ratio = if animations_enabled {
-            self.playback_cursor_interpolation
-                .map(|interpolation| interpolation.value_at(now))
-                .unwrap_or(sample.ratio)
+            sample.ratio_at(now)
         } else {
             sample.ratio
         };
@@ -334,10 +357,10 @@ impl Browser {
             return;
         }
         self.playback_cursor_pending = None;
-        self.playback_cursor_sample = Some(PlaybackCursorSample {
-            ratio: started.playback_start,
-        });
-        self.playback_cursor_interpolation = None;
+        self.playback_cursor_sample = Some(PlaybackCursorSample::waiting(
+            started.playback_start,
+            Instant::now(),
+        ));
         played_ranges::record_started(self, started);
     }
 
@@ -346,34 +369,35 @@ impl Browser {
             self.clear_playback_cursor_for_observation_gap();
             return;
         };
-        let sampled_at = Instant::now();
-        // Retarget acknowledgements can arrive before the previous 80 ms
-        // interpolation ends. Start from the position currently drawn, not
-        // the older authoritative sample, or the cursor steps backwards.
-        let interpolation = cursor_interpolation_from_visible(
-            self.playback_cursor_sample.map(|sample| sample.ratio),
-            self.playback_cursor_interpolation,
-            ratio,
-            sampled_at,
-        );
-        self.playback_cursor_pending = None;
-        self.playback_cursor_sample = Some(PlaybackCursorSample { ratio });
-        self.playback_cursor_interpolation = interpolation;
+        self.update_playback_cursor(progress, ratio);
         played_ranges::record_progress(self, progress);
+    }
+
+    /// Follow the audible position, or hold still while the device has not rendered any.
+    fn update_playback_cursor(&mut self, progress: &PlaybackRuntimeProgress, ratio: f32) {
+        let now = Instant::now();
+        self.playback_cursor_pending = None;
+        let held = self
+            .playback_cursor_sample
+            .map_or(ratio, |sample| sample.ratio_at(now));
+        self.playback_cursor_sample = Some(
+            progress
+                .position
+                .and_then(|position| PlaybackCursorSample::from_position(position, now))
+                .unwrap_or_else(|| PlaybackCursorSample::waiting(held, now)),
+        );
     }
 
     pub(super) fn clear_playback_cursor(&mut self) {
         played_ranges::clear_anchor(self);
         self.playback_cursor_pending = None;
         self.playback_cursor_sample = None;
-        self.playback_cursor_interpolation = None;
     }
 
     fn clear_playback_cursor_for_observation_gap(&mut self) {
         played_ranges::reset_observation_gap(self);
         self.playback_cursor_pending = None;
         self.playback_cursor_sample = None;
-        self.playback_cursor_interpolation = None;
     }
 
     pub(super) fn toggle_playback(&mut self, cx: &mut Context<Self>) {
@@ -1388,7 +1412,6 @@ impl Browser {
         self.pending_loop_retarget = None;
         self.pending_progress_poll = None;
         self.playback_cursor_sample = None;
-        self.playback_cursor_interpolation = None;
         match handle.try_play(request) {
             Ok(request_id) => {
                 self.tempo_audition.playing = tempo_label;
@@ -1417,7 +1440,7 @@ impl Browser {
                 if record_last_played {
                     self.record_playback_for_intent(accepted_path.as_path(), accepted_at, cx);
                 }
-                self.ensure_playback_monitor(cx);
+                self.restart_playback_monitor(cx);
             }
             Err(error) => {
                 self.tempo_audition.playing = None;
@@ -1675,12 +1698,12 @@ impl Browser {
             LoopRetargetProgressOutcome::Confirmed { desired_matches } => {
                 self.record_confirmed_metronome(&progress);
                 self.playback_metronome_confirmed = true;
-                // The acknowledgement can arrive in the same monitor tick as an
-                // ordinary progress sample. It confirms the mode, but does not
-                // represent a seek: restarting the cursor interpolation here
-                // briefly stalls the playhead while audio keeps advancing.
+                // Keep the played-range history on ordinary progress samples, but
+                // follow a retarget that moved the audible position right away.
                 if self.playback_cursor_sample.is_none() {
                     self.record_playback_progress(&progress);
+                } else if let Some(ratio) = authoritative_cursor_progress(&progress) {
+                    self.update_playback_cursor(&progress, ratio);
                 }
                 if desired_matches {
                     self.set_playback_status_from_progress(&progress);
@@ -2430,38 +2453,6 @@ fn authoritative_cursor_progress(progress: &PlaybackRuntimeProgress) -> Option<f
     preview_cursor_ratio(progress.progress?)
 }
 
-fn cursor_interpolation(
-    from: f32,
-    to: f32,
-    started_at: Instant,
-) -> Option<PlaybackCursorInterpolation> {
-    if preview_cursor_ratio(from).is_none()
-        || preview_cursor_ratio(to).is_none()
-        || to + f32::EPSILON < from
-        || (from - to).abs() <= f32::EPSILON
-    {
-        return None;
-    }
-    Some(PlaybackCursorInterpolation {
-        from,
-        to,
-        started_at,
-        duration: PLAYBACK_CURSOR_MAX_INTERPOLATION,
-    })
-}
-
-fn cursor_interpolation_from_visible(
-    previous: Option<f32>,
-    active: Option<PlaybackCursorInterpolation>,
-    to: f32,
-    now: Instant,
-) -> Option<PlaybackCursorInterpolation> {
-    let from = active
-        .map(|interpolation| interpolation.value_at(now))
-        .or(previous)?;
-    cursor_interpolation(from, to, now)
-}
-
 fn playback_request_is_current(
     latest: Option<PlaybackRequestId>,
     event: PlaybackRequestId,
@@ -2484,15 +2475,14 @@ fn progress_poll_has_expired(pending: PendingProgressPoll, now: Instant) -> bool
 #[cfg(test)]
 mod tests {
     use super::{
-        LoopRetargetProgressOutcome, PendingLoopRetarget, PendingProgressPoll,
-        PlaybackCursorInterpolation, PlaybackIntent, PlaybackIntentOrigin,
+        LoopRetargetProgressOutcome, PLAYBACK_CURSOR_MAX_EXTRAPOLATION, PendingLoopRetarget,
+        PendingProgressPoll, PlaybackCursorSample, PlaybackIntent, PlaybackIntentOrigin,
         PlaybackProgressDisposition, PlaybackRetargetAcknowledgement, PlaybackRetargetAnchor,
         PlaybackRetargetRequest, accepted_resume_intent, admit_loop_retarget,
         apply_pending_loop_retarget_to_resume, audio_output_resume_is_current,
         authoritative_cursor_progress, captured_metronome_grid_or_source, current_playhead_start,
-        cursor_interpolation, cursor_interpolation_from_visible, fallback_metronome_target,
-        metronome_target_is_pending, normalized_playback_start, pending_resume_intent,
-        playback_mode_for_intent, playback_progress_disposition,
+        fallback_metronome_target, metronome_target_is_pending, normalized_playback_start,
+        pending_resume_intent, playback_mode_for_intent, playback_progress_disposition,
         playback_request_number_is_current, playback_retarget_anchor_matches,
         playback_span_for_intent, playback_span_matches_preparation, preferred_metronome_grid,
         preview_cursor_ratio, progress_poll_has_expired, progress_poll_is_current,
@@ -2502,7 +2492,9 @@ mod tests {
         should_queue_initialized_playback, should_record_last_played,
         should_record_playback_history,
     };
-    use reson::{PlaybackRuntimeMode, PlaybackRuntimeProgress, PlaybackRuntimeSource};
+    use reson::{
+        PlaybackPosition, PlaybackRuntimeMode, PlaybackRuntimeProgress, PlaybackRuntimeSource,
+    };
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -3387,24 +3379,129 @@ mod tests {
         assert_eq!(preview_cursor_ratio(f32::INFINITY), None);
     }
 
-    #[test]
-    fn interpolation_stays_between_engine_samples_and_settles_at_the_target() {
-        let started_at = Instant::now();
-        let interpolation = PlaybackCursorInterpolation {
-            from: 0.2,
-            to: 0.4,
-            started_at,
-            duration: Duration::from_millis(80),
-        };
+    fn position(progress: f64, at: Instant) -> PlaybackPosition {
+        PlaybackPosition {
+            progress,
+            at,
+            per_second: 0.5,
+            span: (0.0, 1.0),
+            looping: false,
+        }
+    }
 
-        assert_eq!(interpolation.value_at(started_at), 0.2);
-        let middle = interpolation.value_at(started_at + Duration::from_millis(40));
-        assert!(middle > 0.2 && middle < 0.4);
-        assert_eq!(
-            interpolation.value_at(started_at + Duration::from_millis(200)),
-            0.4
+    #[test]
+    fn cursor_draws_the_audible_position_regardless_of_sample_delivery_time() {
+        let audible_at = Instant::now();
+        let read_at = audible_at + Duration::from_millis(80);
+        let sample =
+            PlaybackCursorSample::from_position(position(0.2, audible_at), read_at).unwrap();
+
+        assert!((sample.ratio - 0.24).abs() < 1e-6);
+        assert!((sample.ratio_at(read_at) - 0.24).abs() < 1e-6);
+        assert!((sample.ratio_at(read_at + Duration::from_millis(20)) - 0.25).abs() < 1e-6);
+        assert!(sample.is_moving_at(read_at));
+    }
+
+    #[test]
+    fn cursor_holds_before_audio_and_after_runtime_samples_stop() {
+        let now = Instant::now();
+        let waiting = PlaybackCursorSample::waiting(0.3, now);
+        assert_eq!(waiting.ratio_at(now + Duration::from_secs(1)), 0.3);
+        assert!(!waiting.is_moving_at(now));
+
+        let audible_at = now + Duration::from_millis(12);
+        let queued = PlaybackCursorSample::from_position(position(0.3, audible_at), now).unwrap();
+        assert_eq!(queued.ratio_at(audible_at), 0.3);
+        assert!(
+            queued.is_moving_at(now),
+            "frames must run through the start"
         );
-        assert!(!interpolation.needs_sample_at(started_at + Duration::from_millis(80)));
+
+        let limit = now + PLAYBACK_CURSOR_MAX_EXTRAPOLATION;
+        assert_eq!(
+            queued.ratio_at(limit + Duration::from_secs(1)),
+            queued.ratio_at(limit)
+        );
+        assert!(!queued.is_moving_at(limit));
+    }
+
+    #[gpui::test]
+    fn prepared_output_opens_with_settings_and_keeps_an_early_play(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        cx.set_global(crate::theme::ActiveTheme::default());
+        let browser = cx.new(super::Browser::new);
+        browser.update(cx, |view, cx| {
+            view.prepare_audio_output(cx);
+            assert!(
+                view.audio_output_open_task.is_none(),
+                "settings name the device"
+            );
+
+            view.preferences.mark_closed();
+            view.apply_preference_projection(cx);
+            assert!(view.audio_output_open_task.is_some());
+
+            let path = PathBuf::from("/tmp/first-play.wav");
+            view.request_playback_intent(
+                PlaybackIntent {
+                    start: 0.25,
+                    region: None,
+                    looped: false,
+                    volume: 1.0,
+                    path: path.clone(),
+                    origin: PlaybackIntentOrigin::Explicit,
+                    resume_desired: None,
+                },
+                cx,
+            );
+            assert_eq!(
+                view.playback_init_intent
+                    .as_ref()
+                    .map(|intent| &intent.path),
+                Some(&path)
+            );
+            assert_eq!(view.audio_output_open_generation, 1, "one device open");
+            // Cancel before the executor can run it against a real device.
+            view.audio_output_open_task = None;
+        });
+    }
+
+    #[gpui::test]
+    fn playback_monitor_polls_quickly_until_audio_is_audible(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        cx.set_global(crate::theme::ActiveTheme::default());
+        let browser = cx.new(super::Browser::new);
+        browser.update(cx, |view, _| {
+            view.playing_path = Some(PathBuf::from("/tmp/playing.wav"));
+            assert_eq!(
+                view.playback_monitor_interval(),
+                super::PLAYBACK_START_POLL_INTERVAL
+            );
+
+            let mut progress = PlaybackRuntimeProgress {
+                active: true,
+                progress: Some(0.31),
+                ..PlaybackRuntimeProgress::default()
+            };
+            view.playback_cursor_sample = Some(PlaybackCursorSample::waiting(0.3, Instant::now()));
+            view.record_playback_progress(&progress);
+            let held = view.playback_cursor_sample.unwrap();
+            assert_eq!(
+                held.ratio, 0.3,
+                "rendered but unheard audio must not move the cursor"
+            );
+            assert_eq!(
+                view.playback_monitor_interval(),
+                super::PLAYBACK_START_POLL_INTERVAL
+            );
+
+            progress.position = Some(position(0.3, Instant::now()));
+            view.record_playback_progress(&progress);
+            assert_eq!(
+                view.playback_monitor_interval(),
+                super::PLAYBACK_MONITOR_INTERVAL
+            );
+        });
     }
 
     #[test]
@@ -3442,28 +3539,6 @@ mod tests {
             ..PlaybackRuntimeProgress::default()
         };
         assert_eq!(authoritative_cursor_progress(&errored), None);
-    }
-
-    #[test]
-    fn loop_wrap_snaps_without_a_backwards_cursor_sweep() {
-        let started_at = Instant::now();
-
-        assert!(cursor_interpolation(0.9, 0.1, started_at).is_none());
-        assert!(cursor_interpolation(0.2, 0.4, started_at).is_some());
-    }
-
-    #[test]
-    fn retarget_progress_during_cursor_motion_keeps_the_drawn_position() {
-        let started_at = Instant::now();
-        let first = cursor_interpolation(0.2, 0.3, started_at).unwrap();
-        let next_at = started_at + Duration::from_millis(40);
-        let visible = first.value_at(next_at);
-        let next = cursor_interpolation_from_visible(Some(0.3), Some(first), 0.4, next_at)
-            .expect("forward cursor update");
-
-        assert!((visible - 0.25).abs() < 0.001);
-        assert!((next.value_at(next_at) - visible).abs() < f32::EPSILON);
-        assert!(next.value_at(next_at) > 0.2);
     }
 
     #[test]

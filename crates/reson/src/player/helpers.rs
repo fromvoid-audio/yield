@@ -157,6 +157,8 @@ impl AudioPlayer {
         self.active_loop_mode = None;
         self.active_metronome = None;
         self.rendered_source_position = None;
+        self.rendered_base = 0;
+        self.decode_silence = None;
         self.loop_offset = None;
         self.loop_offset_frames = None;
         #[cfg(test)]

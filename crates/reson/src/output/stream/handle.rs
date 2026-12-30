@@ -14,6 +14,7 @@ use crate::output::callback::CallbackProbe;
 use crate::output::callback::{
     SOURCE_CAPACITY, SourceEntry, StreamCommand, sanitize_gain, store_volume,
 };
+use crate::output::clock::OutputClock;
 use crate::telemetry;
 
 /// Custom handle for a CPAL output stream. The native stream and source reaper
@@ -30,6 +31,7 @@ pub struct CpalAudioStream {
     admission: Arc<SourceAdmissionGate>,
     stream_permits: Arc<AtomicUsize>,
     dispatcher_thread: Thread,
+    clock: Arc<OutputClock>,
     #[cfg(test)]
     callback_probe: Arc<CallbackProbe>,
     #[cfg(test)]
@@ -53,6 +55,7 @@ impl CpalAudioStream {
         error_receiver: Receiver<String>,
         clear_pending: Arc<AtomicBool>,
         command_generation: Arc<AtomicU64>,
+        clock: Arc<OutputClock>,
         #[cfg(test)] callback_probe: Arc<CallbackProbe>,
     ) -> Result<Self, AudioOutputError> {
         let admission = Arc::new(SourceAdmissionGate::default());
@@ -127,6 +130,7 @@ impl CpalAudioStream {
                 admission,
                 stream_permits,
                 dispatcher_thread,
+                clock,
                 #[cfg(test)]
                 callback_probe,
                 #[cfg(test)]
@@ -246,6 +250,11 @@ impl CpalAudioStream {
     /// Return the last known count of active sources.
     pub fn active_source_count(&self) -> usize {
         self.active_sources.load(Ordering::Relaxed)
+    }
+
+    /// Read callback-owned counters with the time at which their audio ends.
+    pub(crate) fn read_presented<T>(&self, counters: impl FnMut() -> T) -> Option<(T, Instant)> {
+        self.clock.read(counters)
     }
 
     /// Return and clear the most recent audio error, if any.

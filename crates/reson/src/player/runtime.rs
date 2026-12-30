@@ -17,7 +17,9 @@ use std::{
 use std::sync::mpsc;
 
 use super::metronome::MetronomeMixOverride;
-use super::{AudioPlayer, EditFadeRange, PlaybackMetronomeConfig, PlaybackMetronomeMix};
+use super::{
+    AudioPlayer, EditFadeRange, PlaybackMetronomeConfig, PlaybackMetronomeMix, PlaybackPosition,
+};
 use crate::output::ResolvedOutput;
 
 mod tempo;
@@ -367,6 +369,11 @@ pub struct PlaybackRuntimeProgress {
     /// The runtime retains this identity after natural completion; inspect [`Self::active`] to
     /// determine whether the identified play is still running.
     pub playback_request_id: Option<PlaybackRequestId>,
+    /// Audible position for drawing a playhead between progress snapshots.
+    ///
+    /// `None` until the output device has rendered audio from the active source.
+    /// [`Self::progress`] remains the position already handed to the device.
+    pub position: Option<PlaybackPosition>,
 }
 
 /// Reason a playback command was cancelled before execution.
@@ -1188,6 +1195,27 @@ struct PlaybackRuntimeStartedData {
     playback_start: f32,
 }
 
+impl AudioPlayerPlaybackExecutor {
+    /// Express the audible frame in the coordinates of the reported span.
+    fn position(&self, progress: &PlaybackRuntimeProgress) -> Option<PlaybackPosition> {
+        let audible = self.player.audible_frame()?;
+        let sample_rate = f64::from(self.player.sample_rate?);
+        let (start, end) = progress.playback_span_frames?;
+        let total = progress.track_total_frames.filter(|total| *total > 0)? as f64;
+        let (frame, frames_per_second) = match &self.tempo {
+            Some(timeline) => timeline.source_motion(audible.frame, sample_rate),
+            None => (audible.frame, sample_rate),
+        };
+        Some(PlaybackPosition {
+            progress: frame / total,
+            at: audible.at,
+            per_second: frames_per_second / total,
+            span: (start as f64 / total, end as f64 / total),
+            looping: progress.looping,
+        })
+    }
+}
+
 struct AudioPlayerPlaybackExecutor {
     player: AudioPlayer,
     // The runtime owns `player` and applies every play/retarget configuration,
@@ -1351,9 +1379,13 @@ impl PlaybackRuntimeExecutor for AudioPlayerPlaybackExecutor {
             configured_span_request_id: None,
             metronome_beat_count,
             playback_request_id: None,
+            position: None,
         };
         if let Some(timeline) = &self.tempo {
             timeline.apply_progress(&mut progress, self.player.progress_frame());
+        }
+        if active {
+            progress.position = self.position(&progress);
         }
         progress
     }
@@ -2737,6 +2769,7 @@ mod tests {
                     configured_span_request_id: None,
                     metronome_beat_count: None,
                     playback_request_id: None,
+                    position: None,
                 })),
                 dropped: Arc::new(AtomicBool::new(false)),
                 play_gate: None,

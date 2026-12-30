@@ -62,6 +62,10 @@ tempfile = "3.23.0"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The decoder, resampler and device callback run once per sample.
+[profile.dev.package.reson]
+opt-level = 2
+
 [profile.dev.package.yield-ui]
 opt-level = 2
 

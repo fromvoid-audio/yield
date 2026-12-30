@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use super::fade::FadeOutHandle;
@@ -12,6 +13,7 @@ mod metronome;
 mod playback;
 mod playback_span_handle;
 mod playback_span_plan;
+mod position;
 mod progress;
 mod runtime;
 mod state;
@@ -23,6 +25,7 @@ pub use playback_span_plan::{
     PlaybackChannelLayout, PlaybackSeekBehavior, PlaybackSourceIdentity, PlaybackSourceKind,
     PlaybackSpanPlan, PlaybackSpanPlanError, PlaybackSpanRequest,
 };
+pub use position::PlaybackPosition;
 pub use runtime::{
     PlaybackRequestId, PlaybackRuntime, PlaybackRuntimeCancellation, PlaybackRuntimeConfig,
     PlaybackRuntimeEvent, PlaybackRuntimeEventIter, PlaybackRuntimeEventReceiver,
@@ -82,6 +85,10 @@ pub struct AudioPlayer {
     active_loop_mode: Option<playback::LoopModeHandle>,
     active_metronome: Option<PlaybackMetronomeConfig>,
     rendered_source_position: Option<RenderedSourcePosition>,
+    /// Output frames already rendered when the current span took over a live source.
+    rendered_base: u64,
+    /// Silent source frames substituted while the current decoder was behind.
+    decode_silence: Option<Arc<AtomicU64>>,
     metronome_mix_override: metronome::MetronomeMixOverride,
     loop_offset: Option<f32>,
     loop_offset_frames: Option<u64>,

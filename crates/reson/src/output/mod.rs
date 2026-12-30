@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 mod callback;
+mod clock;
 mod discovery;
 mod stream;
 

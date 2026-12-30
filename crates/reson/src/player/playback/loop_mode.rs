@@ -100,6 +100,21 @@ impl LoopModeHandle {
         }
     }
 
+    /// Return the span offset reached after playing `frames`, which may trail the
+    /// rendered cursor by the audio still queued for the device.
+    pub(in crate::player) fn offset_after(&self, frames: f64) -> f64 {
+        let end = match self.state.stop_after_frames.load(Ordering::Acquire) {
+            FINISHED => self.frames_consumed(),
+            stop_after => stop_after,
+        };
+        let frame_count = self.state.frame_count as f64;
+        if frames >= end as f64 {
+            frame_count
+        } else {
+            (self.state.initial_offset as f64 + frames) % frame_count
+        }
+    }
+
     fn endpoint_for_frame(&self, frame: u64) -> Option<u64> {
         let endpoint = self.state.stop_after_frames.load(Ordering::Acquire);
         if endpoint == FINISHED {
@@ -241,6 +256,19 @@ mod tests {
         assert_eq!(source.by_ref().collect::<Vec<_>>(), vec![3.0, 4.0]);
         assert!(handle.finished());
         assert_eq!(handle.progress_offset(), 4);
+    }
+
+    #[test]
+    fn audible_offset_trails_rendering_across_a_loop_boundary() {
+        let handle = LoopModeHandle::new(true, 100, 20);
+        assert_eq!(handle.offset_after(0.0), 20.0);
+        assert_eq!(handle.offset_after(79.5), 99.5);
+        assert_eq!(handle.offset_after(90.0), 10.0);
+        // The rest of this cycle becomes a one-shot, which ends instead of wrapping.
+        handle.state.frames_consumed.store(110, Ordering::Release);
+        handle.set_looped(false);
+        assert_eq!(handle.offset_after(179.0), 99.0);
+        assert_eq!(handle.offset_after(180.0), 100.0);
     }
 
     #[test]
