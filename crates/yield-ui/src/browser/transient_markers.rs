@@ -2,10 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use gpui::{
-    AnyView, App, Bounds, Context, Render, Task, Window, canvas, div, fill, point, prelude::*, px,
-    size,
-};
+use gpui::{Bounds, Context, Task, canvas, div, fill, point, prelude::*, px, size};
 use yield_core::WaveformViewport;
 use yield_library::sample_sources::SourcePublicationFence;
 use yield_media::WaveformFileRevision;
@@ -16,6 +13,7 @@ use yield_session::{
 };
 
 use super::{Browser, catalog};
+use crate::icons::Icon;
 
 const PRESET_DEBOUNCE: Duration = Duration::from_millis(30);
 const MIN_MARKER_SPACING_PX: f32 = 3.0;
@@ -86,11 +84,11 @@ impl TransientMarkersState {
         }
     }
 
-    pub(super) fn sensitivity_short_label(&self) -> &'static str {
+    pub(super) fn sensitivity_icon(&self) -> Icon {
         match self.sensitivity {
-            TransientPreset::Low => "Lo",
-            TransientPreset::Normal => "Mid",
-            TransientPreset::High => "Hi",
+            TransientPreset::Low => Icon::SensitivityLow,
+            TransientPreset::Normal => Icon::SensitivityNormal,
+            TransientPreset::High => Icon::SensitivityHigh,
         }
     }
 
@@ -132,25 +130,6 @@ pub(super) fn cycle_sensitivity(browser: &mut Browser, cx: &mut Context<Browser>
         );
     }
     cx.notify();
-}
-
-struct SensitivityTooltip;
-
-impl Render for SensitivityTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child("Transient sensitivity. Click to cycle Low, Normal, and High.")
-    }
-}
-
-pub(super) fn sensitivity_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| SensitivityTooltip).into()
 }
 
 pub(super) fn schedule(browser: &mut Browser, cx: &mut Context<Browser>) {
@@ -1432,7 +1411,9 @@ mod tests {
             install_digest_projection(view, root, &snapshot);
             toggle(view, cx);
         });
-        for _ in 0..2 {
+        // Unrelated deliveries, such as tag pages, can arrive between the digest and the markers.
+        // Each wait has its own deadline, so missing markers still fail the test.
+        loop {
             let deliveries = next_deliveries(cx);
             let ready = browser.update(cx, |view, cx| {
                 for delivery in deliveries {

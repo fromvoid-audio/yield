@@ -16,6 +16,7 @@ use gpui::{
 };
 use yield_session::PreferencePatch;
 
+use crate::icons::{Icon, icon};
 use crate::theme::color;
 
 use super::Browser;
@@ -169,14 +170,29 @@ fn render_volume(
             "volume-slider",
             "transport-volume",
             "volume-control",
-            "VOL",
+            icon(
+                if value <= 0.0 {
+                    Icon::VolumeMuted
+                } else if value < 0.5 {
+                    Icon::VolumeLow
+                } else {
+                    Icon::VolumeHigh
+                },
+                super::toolbar::icon_size(&theme),
+                color(if editable {
+                    theme.colors.text_muted
+                } else {
+                    theme.colors.text_disabled
+                }),
+            )
+            .into_any_element(),
             &browser.volume_focus_handle,
         ),
         VolumeTarget::Metronome => (
             super::metronome_settings::VOLUME,
             super::metronome_settings::VOLUME,
             "metronome-volume-control",
-            "Volume",
+            "Volume".into_any_element(),
             &browser.metronome_settings.volume_focus,
         ),
     };

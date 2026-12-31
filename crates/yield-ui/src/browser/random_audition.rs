@@ -5,10 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    AnyView, App, Bounds, Context, Hsla, PathBuilder, Pixels, Render, Window, canvas, div, point,
-    prelude::*, px,
-};
+use gpui::Context;
 use yield_core::{
     AudioFile, FolderScope, RandomAuditionUnits, WaveformViewport, folder_contains_relative_path,
     random_audition_span_for_units,
@@ -16,11 +13,6 @@ use yield_core::{
 
 use super::Browser;
 use super::waveform::WaveformPlayRegion;
-
-const RANDOM_ICON_SIZE: f32 = 16.0;
-
-/// The toolbar description for the random audition control.
-pub(super) const TOOLTIP: &str = "Play random section\nClick: play a random section now.\nShift-click: pick a random listed sample first.\nCommand-click: make Space use random sections.";
 
 /// A random audition waiting for its selected waveform to finish loading.
 #[derive(Clone, Debug, PartialEq)]
@@ -337,130 +329,6 @@ impl Browser {
         });
         cx.notify();
     }
-}
-
-fn icon_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let scale = (width / RANDOM_ICON_SIZE)
-        .min(height / RANDOM_ICON_SIZE)
-        .max(0.0);
-    let left = f32::from(bounds.origin.x) + (width - RANDOM_ICON_SIZE * scale) / 2.0;
-    let top = f32::from(bounds.origin.y) + (height - RANDOM_ICON_SIZE * scale) / 2.0;
-    point(px(left + x * scale), px(top + y * scale))
-}
-
-/// Render the fixed random audition glyph used by the compact toolbar control.
-pub(super) fn render_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-            let mut glyph = PathBuilder::fill();
-            glyph.move_to(icon_point(bounds, 2.0, 4.0));
-            glyph.line_to(icon_point(bounds, 4.1, 4.0));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 5.9, 4.0),
-                icon_point(bounds, 7.0, 4.8),
-                icon_point(bounds, 8.2, 6.5),
-            );
-            glyph.line_to(icon_point(bounds, 9.0, 7.6));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 9.8, 8.7),
-                icon_point(bounds, 10.4, 9.0),
-                icon_point(bounds, 11.6, 9.0),
-            );
-            glyph.line_to(icon_point(bounds, 12.0, 9.0));
-            glyph.line_to(icon_point(bounds, 12.0, 7.0));
-            glyph.line_to(icon_point(bounds, 15.0, 10.0));
-            glyph.line_to(icon_point(bounds, 12.0, 13.0));
-            glyph.line_to(icon_point(bounds, 12.0, 11.0));
-            glyph.line_to(icon_point(bounds, 11.6, 11.0));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 9.7, 11.0),
-                icon_point(bounds, 8.5, 10.3),
-                icon_point(bounds, 7.4, 8.6),
-            );
-            glyph.line_to(icon_point(bounds, 6.6, 7.5));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 5.8, 6.3),
-                icon_point(bounds, 5.2, 6.0),
-                icon_point(bounds, 4.1, 6.0),
-            );
-            glyph.line_to(icon_point(bounds, 2.0, 6.0));
-            glyph.close();
-
-            glyph.move_to(icon_point(bounds, 11.6, 4.0));
-            glyph.line_to(icon_point(bounds, 12.0, 4.0));
-            glyph.line_to(icon_point(bounds, 12.0, 2.0));
-            glyph.line_to(icon_point(bounds, 15.0, 5.0));
-            glyph.line_to(icon_point(bounds, 12.0, 8.0));
-            glyph.line_to(icon_point(bounds, 12.0, 6.0));
-            glyph.line_to(icon_point(bounds, 11.6, 6.0));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 10.4, 6.0),
-                icon_point(bounds, 9.8, 6.3),
-                icon_point(bounds, 9.0, 7.4),
-            );
-            glyph.line_to(icon_point(bounds, 8.8, 7.7));
-            glyph.line_to(icon_point(bounds, 7.9, 6.3));
-            glyph.line_to(icon_point(bounds, 8.4, 5.6));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 9.3, 4.7),
-                icon_point(bounds, 10.5, 4.0),
-                icon_point(bounds, 11.6, 4.0),
-            );
-            glyph.close();
-
-            glyph.move_to(icon_point(bounds, 2.0, 10.0));
-            glyph.line_to(icon_point(bounds, 4.1, 10.0));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 5.2, 10.0),
-                icon_point(bounds, 5.8, 9.7),
-                icon_point(bounds, 6.6, 8.5),
-            );
-            glyph.line_to(icon_point(bounds, 7.5, 9.9));
-            glyph.cubic_bezier_to(
-                icon_point(bounds, 6.5, 11.3),
-                icon_point(bounds, 5.5, 12.0),
-                icon_point(bounds, 4.1, 12.0),
-            );
-            glyph.line_to(icon_point(bounds, 2.0, 12.0));
-            glyph.close();
-
-            if let Ok(path) = glyph.build() {
-                window.paint_path(path, icon_color);
-            }
-        },
-    )
-    .w(px(RANDOM_ICON_SIZE))
-    .h(px(RANDOM_ICON_SIZE))
-}
-
-struct RandomTooltip;
-
-impl Render for RandomTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child(TOOLTIP)
-    }
-}
-
-/// Build the random audition tooltip for the compact toolbar control.
-pub(super) fn tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| RandomTooltip).into()
 }
 
 #[cfg(test)]

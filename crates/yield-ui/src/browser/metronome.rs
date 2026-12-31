@@ -1,23 +1,14 @@
 #![deny(missing_docs)]
 #![deny(warnings)]
 
-//! Metronome state helpers and the compact toolbar glyph.
+//! Metronome state helpers.
 
 use std::path::Path;
 
-use gpui::{
-    AnyView, App, Bounds, Context, Hsla, PathBuilder, Pixels, Render, Window, canvas, div, point,
-    prelude::*, px,
-};
 use reson::PlaybackMetronomeConfig;
 
 use super::Browser;
 use super::waveform::WaveformPlayRegion;
-
-const METRONOME_ICON_SIZE: f32 = 16.0;
-
-/// The toolbar description for the metronome control.
-pub(super) const TOOLTIP: &str = "Play a metronome from the beat guide divisions.";
 
 /// A source anchored metronome cycle captured with one admitted playback request.
 ///
@@ -107,91 +98,6 @@ fn selection_contains_span(selection: WaveformPlayRegion, span: WaveformPlayRegi
 fn ratio_to_frame(ratio: f64, total_frames: u64) -> u64 {
     let ratio = if ratio.is_finite() { ratio } else { 0.0 };
     ((ratio.clamp(0.0, 1.0) * total_frames.max(1) as f64).round() as u64).min(total_frames.max(1))
-}
-
-fn icon_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let scale = (width / METRONOME_ICON_SIZE)
-        .min(height / METRONOME_ICON_SIZE)
-        .max(0.0);
-    let left = f32::from(bounds.origin.x) + (width - METRONOME_ICON_SIZE * scale) / 2.0;
-    let top = f32::from(bounds.origin.y) + (height - METRONOME_ICON_SIZE * scale) / 2.0;
-    point(px(left + x * scale), px(top + y * scale))
-}
-
-/// Render the fixed 16×16 metronome glyph used by the compact toolbar control.
-pub(super) fn render_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-            for leading in [true, false] {
-                let mut glyph = PathBuilder::fill();
-                if leading {
-                    glyph.move_to(icon_point(bounds, 3.0, 3.0));
-                    glyph.line_to(icon_point(bounds, 3.5, 3.0));
-                    glyph.cubic_bezier_to(
-                        icon_point(bounds, 5.2, 3.0),
-                        icon_point(bounds, 6.5, 5.2),
-                        icon_point(bounds, 6.5, 8.0),
-                    );
-                    glyph.cubic_bezier_to(
-                        icon_point(bounds, 6.5, 10.8),
-                        icon_point(bounds, 5.2, 13.0),
-                        icon_point(bounds, 3.5, 13.0),
-                    );
-                    glyph.line_to(icon_point(bounds, 3.0, 13.0));
-                } else {
-                    glyph.move_to(icon_point(bounds, 13.0, 3.0));
-                    glyph.line_to(icon_point(bounds, 12.5, 3.0));
-                    glyph.cubic_bezier_to(
-                        icon_point(bounds, 10.8, 3.0),
-                        icon_point(bounds, 9.5, 5.2),
-                        icon_point(bounds, 9.5, 8.0),
-                    );
-                    glyph.cubic_bezier_to(
-                        icon_point(bounds, 9.5, 10.8),
-                        icon_point(bounds, 10.8, 13.0),
-                        icon_point(bounds, 12.5, 13.0),
-                    );
-                    glyph.line_to(icon_point(bounds, 13.0, 13.0));
-                }
-                glyph.close();
-                if let Ok(path) = glyph.build() {
-                    window.paint_path(path, icon_color);
-                }
-            }
-        },
-    )
-    .w(px(METRONOME_ICON_SIZE))
-    .h(px(METRONOME_ICON_SIZE))
-}
-
-struct MetronomeTooltip;
-
-impl Render for MetronomeTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child(TOOLTIP)
-    }
-}
-
-/// Build the metronome tooltip for the compact toolbar control.
-pub(super) fn tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| MetronomeTooltip).into()
 }
 
 #[cfg(test)]

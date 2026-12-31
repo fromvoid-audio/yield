@@ -2342,6 +2342,12 @@ impl Browser {
     }
 
     pub(super) fn ax_focus(&self, id: &str) -> Option<FocusHandle> {
+        #[cfg(test)]
+        if let Some((control, focus)) = &self.test_control_focus
+            && *control == id
+        {
+            return Some(focus.clone());
+        }
         self.accessibility.as_ref()?.focus_handle(id)
     }
 

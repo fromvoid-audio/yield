@@ -119,11 +119,18 @@ fn compact_browser_geometry_keeps_work_surfaces_reachable(cx: &mut TestAppContex
             );
             let mut overflowing_controls = Vec::new();
             for selector in [
-                "bpm-snap-tempo-toolbar",
+                "play-toolbar",
                 "random-audition-toolbar",
+                "bpm-snap-tempo-toolbar",
+                "metronome-toolbar",
+                "transient-sensitivity-toolbar",
+                "similar-sections-toolbar",
                 "browser-search-toolbar",
                 "browser-name-filter-toggle",
-                "source-root-label",
+                "focus-loaded-toolbar",
+                "open-unsupported-entries",
+                "volume-slider",
+                "normalized-audition-toolbar",
                 "audio-output-settings-toolbar",
                 "reveal-toolbar",
                 "choose-folder-toolbar",

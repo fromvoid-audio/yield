@@ -169,52 +169,6 @@ pub(super) fn ranges(browser: &Browser) -> &[WaveformDetailRange] {
     }
 }
 
-/// Native eight-rectangle similarity glyph.
-pub(super) fn render_icon(tint: gpui::Hsla) -> impl gpui::IntoElement {
-    use gpui::{Bounds, canvas, fill, point, prelude::*, px, size};
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            for (x, y, w, h) in [
-                (2., 3., 3.5, 3.),
-                (10.5, 3., 3.5, 3.),
-                (2., 10., 3.5, 3.),
-                (10.5, 10., 3.5, 3.),
-                (6.5, 4.1, 3., 1.2),
-                (6.5, 11.1, 3., 1.2),
-                (3.15, 7., 1.2, 2.),
-                (11.65, 7., 1.2, 2.),
-            ] {
-                window.paint_quad(fill(
-                    Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h))),
-                    tint,
-                ));
-            }
-        },
-    )
-    .w(px(16.))
-    .h(px(16.))
-}
-
-/// Build the selection scan toolbar tooltip.
-pub(super) fn tooltip(_: &mut gpui::Window, cx: &mut gpui::App) -> gpui::AnyView {
-    use gpui::AppContext;
-    cx.new(|_| SimilarTooltip).into()
-}
-
-struct SimilarTooltip;
-impl gpui::Render for SimilarTooltip {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::{div, prelude::*, px};
-        let theme = crate::theme::active(cx);
-        div().px(px(theme.spacing.control_gap)).py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .text_size(px(theme.typography.small_size))
-            .child("Mark sections similar to the playmark selection.\nSet a playmark first, then toggle this to scan the loaded sample.")
-    }
-}
-
 fn range_at(browser: &Browser, ratio: f64) -> Option<WaveformDetailRange> {
     if !ratio.is_finite()
         || browser.waveform_region_drag.is_some()

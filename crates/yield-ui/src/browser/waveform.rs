@@ -7,9 +7,9 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crate::beat_count_input::MAX_BEAT_COUNT;
 use gpui::{
-    AnyView, App, Bounds, ContentMask, Context, DragMoveEvent, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, Window, canvas, div, fill, point, prelude::*, px,
+    Bounds, ContentMask, Context, DragMoveEvent, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Render, ScrollDelta,
+    ScrollWheelEvent, Window, canvas, div, fill, point, prelude::*, px,
 };
 use yield_core::{
     PlaymarkBeatGrid, SnappedPlaymark, WaveformEditFade, WaveformEditFadeDrag,
@@ -49,7 +49,6 @@ const EDIT_GAIN_HANDLE_HEIGHT: f32 = 10.0;
 const EDIT_GAIN_HANDLE_HIT_SIZE: f32 = 18.0;
 const WAVEFORM_PAN_REFERENCE_WIDTH: f64 = 1_200.0;
 const WAVEFORM_WHEEL_EPSILON: f64 = f64::EPSILON;
-const BPM_SNAP_ICON_SIZE: f32 = 16.0;
 const BEAT_GUIDE_WIDTH: f32 = 1.0;
 const BEAT_GUIDE_HEIGHT_FRACTION: f32 = 0.72;
 
@@ -80,166 +79,6 @@ impl BpmSnapSettings {
             constrain_to_audio: true,
         }
     }
-}
-
-fn bpm_snap_icon_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let scale = (width / BPM_SNAP_ICON_SIZE)
-        .min(height / BPM_SNAP_ICON_SIZE)
-        .max(0.0);
-    let left = f32::from(bounds.origin.x) + (width - BPM_SNAP_ICON_SIZE * scale) / 2.0;
-    let top = f32::from(bounds.origin.y) + (height - BPM_SNAP_ICON_SIZE * scale) / 2.0;
-    point(px(left + x * scale), px(top + y * scale))
-}
-
-/// Render the fixed 16×16 BPM snap glyph used by the compact toolbar control.
-pub(super) fn render_bpm_snap_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-            let rail_width = 1.5;
-            for left in [1.5, 13.0] {
-                let rail = Bounds::from_corners(
-                    bpm_snap_icon_point(bounds, left, 2.5),
-                    bpm_snap_icon_point(bounds, left + rail_width, 13.5),
-                );
-                window.paint_quad(fill(rail, icon_color));
-            }
-
-            let mut glyph = PathBuilder::fill();
-            glyph.move_to(bpm_snap_icon_point(bounds, 5.0, 4.0));
-            glyph.line_to(bpm_snap_icon_point(bounds, 8.0, 4.0));
-            glyph.cubic_bezier_to(
-                bpm_snap_icon_point(bounds, 9.8, 4.0),
-                bpm_snap_icon_point(bounds, 10.7, 4.8),
-                bpm_snap_icon_point(bounds, 10.7, 6.1),
-            );
-            glyph.cubic_bezier_to(
-                bpm_snap_icon_point(bounds, 10.7, 6.9),
-                bpm_snap_icon_point(bounds, 10.2, 7.4),
-                bpm_snap_icon_point(bounds, 9.4, 7.7),
-            );
-            glyph.cubic_bezier_to(
-                bpm_snap_icon_point(bounds, 10.4, 8.0),
-                bpm_snap_icon_point(bounds, 11.0, 8.8),
-                bpm_snap_icon_point(bounds, 11.0, 9.9),
-            );
-            glyph.cubic_bezier_to(
-                bpm_snap_icon_point(bounds, 11.0, 11.4),
-                bpm_snap_icon_point(bounds, 9.9, 12.0),
-                bpm_snap_icon_point(bounds, 8.2, 12.0),
-            );
-            glyph.line_to(bpm_snap_icon_point(bounds, 5.0, 12.0));
-            glyph.close();
-            if let Ok(path) = glyph.build() {
-                window.paint_path(path, icon_color);
-            }
-        },
-    )
-    .w(px(BPM_SNAP_ICON_SIZE))
-    .h(px(BPM_SNAP_ICON_SIZE))
-}
-
-/// Render the fixed 16×16 beat-guide glyph used by the compact toolbar control.
-pub(super) fn render_beat_guides_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-            for (left, top, right, bottom) in [
-                (2.0, 3.0, 3.5, 13.0),
-                (5.5, 5.0, 6.5, 11.0),
-                (9.5, 5.0, 10.5, 11.0),
-                (12.5, 3.0, 14.0, 13.0),
-                (2.0, 7.25, 14.0, 8.75),
-            ] {
-                let guide = Bounds::from_corners(
-                    bpm_snap_icon_point(bounds, left, top),
-                    bpm_snap_icon_point(bounds, right, bottom),
-                );
-                window.paint_quad(fill(guide, icon_color));
-            }
-        },
-    )
-    .w(px(BPM_SNAP_ICON_SIZE))
-    .h(px(BPM_SNAP_ICON_SIZE))
-}
-
-struct BpmSnapTooltip;
-
-impl Render for BpmSnapTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child(
-                "Paint new playmarks in whole beats when a BPM is set. Snap resized selections to whole BPM values.",
-            )
-    }
-}
-
-/// Build the BPM snap tooltip view for the compact toolbar control.
-pub(super) fn bpm_snap_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| BpmSnapTooltip).into()
-}
-
-struct BeatCountTooltip;
-
-impl Render for BeatCountTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child("Beat guide divisions. Drag up or down to adjust.")
-    }
-}
-
-pub(super) fn beat_count_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| BeatCountTooltip).into()
-}
-
-struct BeatGuidesTooltip;
-
-impl Render for BeatGuidesTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child("Show beat guide lines inside the play selection.")
-    }
-}
-
-/// Build the beat-guide tooltip view for the compact toolbar control.
-pub(super) fn beat_guides_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| BeatGuidesTooltip).into()
 }
 
 /// One normalized, ordered playback region in the selected waveform.

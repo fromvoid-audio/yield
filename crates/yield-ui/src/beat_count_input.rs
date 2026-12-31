@@ -373,6 +373,9 @@ impl Render for BeatCountInput {
         let theme = active(cx);
         div()
             .debug_selector(|| "beat-count-input".to_string())
+            .flex()
+            .flex_col()
+            .justify_center()
             .flex_none()
             .w(px(34.0))
             .h(px(theme.spacing.control_height))

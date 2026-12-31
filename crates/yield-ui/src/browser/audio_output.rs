@@ -21,6 +21,7 @@ use reson::{
 use yield_session::{AudioOutputPreferences, PreferencePatch};
 
 use super::Browser;
+use super::toolbar::Tone;
 use crate::theme::color;
 
 const AUDIO_OUTPUT_DROPDOWN_VISIBLE_ROWS: usize = 6;
@@ -182,35 +183,35 @@ impl Browser {
         }
     }
 
-    /// Return the short status label used by the toolbar action.
-    pub(super) fn audio_output_toolbar_label(&self) -> String {
+    /// Return the output control's visual state and description.
+    pub(super) fn audio_output_toolbar_state(&self) -> (Tone, &'static str) {
         if self.audio_output_open_task.is_some() {
-            return "AUDIO…".to_string();
+            return (Tone::Warning, "Audio output: opening…");
         }
         if self.audio_output_error.is_some() && self.audio_output_resolved.is_none() {
-            return "AUDIO OFF".to_string();
+            return (Tone::Danger, "Audio output: unavailable");
         }
         if self.audio_output_error.is_some() {
-            return "AUDIO UNSAVED".to_string();
+            return (Tone::Danger, "Audio output: settings not saved");
         }
         if audio_output_can_retry_persistence(
             self.audio_output_dirty,
             self.audio_output_applied_config.as_ref(),
             &self.audio_output_config,
         ) {
-            return "AUDIO UNSAVED".to_string();
+            return (Tone::Warning, "Audio output: settings not saved");
         }
         if self
             .audio_output_resolved
             .as_ref()
             .is_some_and(|resolved| resolved.used_fallback)
         {
-            return "AUDIO FALLBACK".to_string();
+            return (Tone::Warning, "Audio output: using fallback device");
         }
         if self.audio_output_resolved.is_some() {
-            return "AUDIO".to_string();
+            return (Tone::Idle, "Audio output");
         }
-        "AUDIO IDLE".to_string()
+        (Tone::Idle, "Audio output: idle")
     }
 
     /// Render the compact audio settings panel and resolved-output status.
