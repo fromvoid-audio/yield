@@ -86,6 +86,7 @@ mod accessibility {
 }
 mod analysis;
 mod audio_output;
+mod background_sources;
 mod bpm_snap_entry;
 mod bpm_snap_persistence;
 mod catalog;
@@ -509,6 +510,8 @@ pub(crate) struct Browser {
     source_registry_removed_roots: BTreeSet<PathBuf>,
     source_registry_status: String,
     catalog_next_generation: u64,
+    catalog_last_lifecycle: u64,
+    background_sources: background_sources::BackgroundSources,
     catalog_activation: Option<catalog::CatalogActivation>,
     catalog_pending_command: Option<catalog::CatalogCommandIntent>,
     catalog_pending_removes: HashMap<SourceId, catalog::CatalogCommandIntent>,
@@ -897,6 +900,8 @@ impl Browser {
             source_registry_removed_roots: BTreeSet::new(),
             source_registry_status: "Loading sources…".to_string(),
             catalog_next_generation: 0,
+            catalog_last_lifecycle: 0,
+            background_sources: Default::default(),
             catalog_activation: None,
             catalog_pending_command: None,
             catalog_pending_removes: HashMap::new(),

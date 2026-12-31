@@ -377,7 +377,8 @@ impl Browser {
         if self.catalog_next_generation == 0 {
             self.catalog_next_generation = 1;
         }
-        let lifecycle_generation = self.catalog_next_generation;
+        super::background_sources::yield_to_open_source(self, &source_id, cx);
+        let lifecycle_generation = self.next_catalog_lifecycle();
         self.source_sessions[index].catalog_lifecycle_generation = Some(lifecycle_generation);
         self.catalog_activation = Some(CatalogActivation {
             source_id: source_id.clone(),
@@ -490,15 +491,24 @@ impl Browser {
             .is_some_and(|activation| activation.source_id == source_id)
         {
             self.deactivate_catalog_source(cx);
-        } else if !self.catalog_pending_removes.is_empty() {
-            self.start_source_registry_poll(cx);
+        } else {
+            super::background_sources::forget(self, &source_id);
+            if !self.catalog_pending_removes.is_empty() {
+                self.start_source_registry_poll(cx);
+            }
         }
         if let Some(session) = self.source_sessions.get_mut(index) {
             session.catalog_lifecycle_generation = None;
         }
     }
 
-    fn queue_catalog_remove(&mut self, source_id: SourceId, lifecycle_generation: u64) {
+    /// Allocate a registration generation newer than every earlier one in this browser.
+    pub(super) fn next_catalog_lifecycle(&mut self) -> u64 {
+        self.catalog_last_lifecycle += 1;
+        self.catalog_last_lifecycle
+    }
+
+    pub(super) fn queue_catalog_remove(&mut self, source_id: SourceId, lifecycle_generation: u64) {
         let intent = CatalogCommandIntent::Remove {
             source_id: source_id.clone(),
             lifecycle_generation,
@@ -702,6 +712,9 @@ impl Browser {
         publication_fence: Option<SourcePublicationFence>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(changed) = super::background_sources::apply_catalog_event(self, &event, cx) {
+            return changed;
+        }
         if let CatalogEvent::SourceContentDigestFailed { request, error, .. } = &event {
             super::playmark_tempo::fail_digest(self, request, *error, cx);
             super::bpm_snap_persistence::fail_digest(self, request, *error, cx);
@@ -866,9 +879,8 @@ impl Browser {
                 if let Some(activation) = self.catalog_activation.as_mut() {
                     activation.registered = true;
                 }
-                cx.update_global::<SourceRegistryGlobal, _>(|global, _| {
-                    global.enable_sample_preparation();
-                });
+                cx.global::<SourceRegistryGlobal>()
+                    .enable_sample_preparation(Some(source_id.clone()));
                 self.catalog_pending_command = Some(CatalogCommandIntent::Audit {
                     source_id,
                     lifecycle_generation,
@@ -1527,7 +1539,7 @@ pub(super) fn submit_catalog_command(
     cx.update_global::<SourceRegistryGlobal, _>(|global, _| global.submit_catalog(command))
 }
 
-fn catalog_event_identity(event: &CatalogEvent) -> Option<(SourceId, u64)> {
+pub(super) fn catalog_event_identity(event: &CatalogEvent) -> Option<(SourceId, u64)> {
     match event {
         CatalogEvent::HarvestFilterCompleted { request, .. } => Some((
             request.context().source_id().clone(),
@@ -2099,6 +2111,7 @@ pub(super) fn catalog_poll_needed(browser: &Browser) -> bool {
     // Native watcher audits can publish after the browser becomes idle. Keep draining the
     // bounded event queue; unchanged polls do not notify GPUI or mark the catalog busy.
     browser.catalog_activation.is_some()
+        || !browser.source_sessions.is_empty()
         || is_catalog_busy(browser)
         || browser.catalog_metadata.poll_needed()
         || browser.curation_state.has_pending_outcomes()

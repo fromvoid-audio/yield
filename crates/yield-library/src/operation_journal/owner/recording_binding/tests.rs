@@ -37,6 +37,35 @@ impl Fixture {
     }
 }
 
+/// Input credit once every earlier command has released its reply backing.
+///
+/// Replies are sent before that release, so reading the budget right after a reply races the
+/// worker. A later control command proves the earlier ones finished without debiting the ordinary
+/// or publication credit under test; its own control byte is then awaited.
+#[cfg(target_os = "macos")]
+fn settled_input_budget(client: &OperationJournalClient) -> InputBudget {
+    let barrier = client
+        .submit_control(CONTROL_INPUT_BYTES, |input, result| JournalCommand::Get {
+            operation_id: OperationId::new(),
+            input,
+            result,
+        })
+        .unwrap()
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    assert!(barrier.is_none());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let budget = *client.shared.input_bytes.lock().unwrap();
+        if budget.remaining[InputClass::Control.index()] == CONTROL_INPUT_RESERVED_BYTES {
+            return budget;
+        }
+        assert!(Instant::now() < deadline, "control credit was not released");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn recording_custody_original_unqualified_journal_refuses_unissued_source_receipt() {
     let _native_harness: fn(bool) = native_original_recording_custody;
@@ -422,7 +451,7 @@ fn native_original_production(case: NativeProductionCase) {
         .unwrap()
         .unwrap();
     assert_eq!(operation, proposal.operation_id());
-    let before = *client.shared.input_bytes.lock().unwrap();
+    let before = settled_input_budget(&client);
     let factories = FACTORIES.load(Ordering::Acquire);
     if matches!(case, NativeProductionCase::ChunkIssuance) {
         let chunk = ChunkClaimRequest::new(
@@ -463,7 +492,7 @@ fn native_original_production(case: NativeProductionCase) {
         assert!(!permit.issue_id().is_nil());
         assert_eq!(permit.logical_length(), facts.allocation_unit);
         assert_eq!(permit.identity().participant_id(), filesystem);
-        let debited = *client.shared.input_bytes.lock().unwrap();
+        let debited = settled_input_budget(&client);
         assert!(debited.remaining[0] < before.remaining[0]);
         let replay = client
             .issue_chunk(chunk.chunk_id(), operation)
@@ -474,7 +503,7 @@ fn native_original_production(case: NativeProductionCase) {
             .expect("no reissue");
         assert!(format!("{replay}").contains("already Issued"));
         drop(replay);
-        assert_eq!(*client.shared.input_bytes.lock().unwrap(), debited);
+        assert_eq!(settled_input_budget(&client), debited);
         // No entry or checkpoint exists, so this cannot release the durable
         // staging charge. The exact issued permit independently keeps its data
         // backing after joined owner teardown; dropping it is not settlement.
@@ -566,7 +595,7 @@ fn native_original_production(case: NativeProductionCase) {
         ))
     ));
     assert_eq!(FACTORIES.load(Ordering::Acquire), factories + 1);
-    let retained = *client.shared.input_bytes.lock().unwrap();
+    let retained = settled_input_budget(&client);
     assert_eq!(retained.remaining[0], before.remaining[0] - INPUT_BYTES);
     assert_eq!(retained.publication_remaining, before.publication_remaining);
     if let Some(facade) = facade {
@@ -581,6 +610,7 @@ fn native_original_production(case: NativeProductionCase) {
             .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .unwrap();
+        assert_eq!(settled_input_budget(&client), retained);
         assert!(owner.begin_command_drain());
         assert!(matches!(
             facade.revalidate(),
