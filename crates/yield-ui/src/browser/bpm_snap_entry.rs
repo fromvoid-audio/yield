@@ -61,7 +61,11 @@ pub(super) fn sync_input(browser: &mut Browser, window: &mut Window, cx: &mut Co
             reset_draft(view, cx);
         }));
     }
-    if browser.waveform.is_none() {
+    // Keep the previous text until the next sample's tempo is known, so the field does not flash
+    // empty. It cannot be committed meanwhile: `displayed_generation` is still out of date.
+    let tempo_loading = effective_bpm(browser).is_none()
+        && (browser.bpm_snap_entry.persistence.is_loading() || playmark_tempo::is_loading(browser));
+    if browser.waveform_pending || (tempo_loading && !focus.is_focused(window)) {
         return;
     }
     if browser.bpm_snap_entry.displayed_generation != Some(browser.waveform_generation)
@@ -101,6 +105,9 @@ pub(super) fn handle_key_down(
                 } else {
                     browser.set_playback_status("Enter 1–1000 BPM with up to three decimal places");
                 }
+                cx.notify();
+            } else if browser.waveform.is_none() {
+                browser.set_playback_status("Load a sample to set its tempo");
                 cx.notify();
             }
             cx.stop_propagation();

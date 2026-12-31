@@ -18,6 +18,7 @@ use crate::theme::{color, transparent};
 use super::curation;
 use super::motion::{self, MotionFrame};
 use super::tag_library;
+use super::toolbar;
 use super::{Browser, SourceReorderDrag};
 
 #[derive(Clone)]
@@ -923,9 +924,21 @@ pub(super) fn render(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(24.0))
-                        .h(px(theme.spacing.control_height))
+                        // Inset the highlight from the header edges.
+                        .size(px(theme.spacing.control_height - 4.0))
+                        .rounded(px(toolbar::CONTROL_RADIUS))
                         .cursor_pointer()
+                        .hover({
+                            let fill = color(theme.interaction.hover_fill);
+                            move |style| style.bg(fill)
+                        })
+                        .active({
+                            let fill = color(theme.interaction.pressed_fill);
+                            move |style| style.bg(fill)
+                        })
+                        .when(browser.hover_help_visible(), |element| {
+                            element.tooltip(toolbar::tooltip("Add a source folder".into()))
+                        })
                         .text_size(px(theme.typography.title_size))
                         .text_color(color(theme.colors.accent))
                         .on_click(cx.listener(Browser::choose_folder))

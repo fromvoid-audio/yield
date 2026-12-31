@@ -2004,6 +2004,7 @@ fn native_mouse_down_action(
     intercept_enabled: bool,
     event_type: NSEventType,
     over_window_button: bool,
+    click_count: NSInteger,
     area: Option<WindowControlArea>,
 ) -> NativeMouseDownAction {
     // Traffic lights own their presses, even where an application drag region lies beneath them.
@@ -2012,6 +2013,11 @@ fn native_mouse_down_action(
     }
 
     match area {
+        // A native move swallows the release, so the application must receive the second press
+        // to act on a double-click.
+        Some(WindowControlArea::Drag) if click_count == 2 => {
+            NativeMouseDownAction::SuppressImplicitMove
+        }
         Some(WindowControlArea::Drag) => NativeMouseDownAction::MoveWindow,
         Some(WindowControlArea::Close | WindowControlArea::Max | WindowControlArea::Min) => {
             NativeMouseDownAction::PassThrough
@@ -2155,8 +2161,14 @@ unsafe fn dispatch_window_event(this: &Object, native_event: id, panel: bool) {
         restore_window_movable(&window_state, native_window);
 
         let area = window_control_area_for_event(native_window, mouse_position, &window_state);
-        let action =
-            native_mouse_down_action(intercept_enabled, event_type, is_window_button_press, area);
+        let click_count: NSInteger = unsafe { msg_send![native_event, clickCount] };
+        let action = native_mouse_down_action(
+            intercept_enabled,
+            event_type,
+            is_window_button_press,
+            click_count,
+            area,
+        );
         window_drag_trace!(
             "sendEvent-down-decision window={native_window:p} button={is_window_button_press} area={area:?} action={action:?}"
         );
@@ -3529,17 +3541,18 @@ mod tests {
                 true,
                 NSEventType::NSLeftMouseDown,
                 false,
+                1,
                 Some(WindowControlArea::Drag),
             ),
             NativeMouseDownAction::MoveWindow
         );
         assert_eq!(
-            native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, None),
+            native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, 1, None),
             NativeMouseDownAction::SuppressImplicitMove
         );
         for area in [Some(WindowControlArea::Drag), None] {
             assert_eq!(
-                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, true, area),
+                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, true, 1, area),
                 NativeMouseDownAction::PassThrough,
                 "traffic lights must receive presses over any application region"
             );
@@ -3550,7 +3563,7 @@ mod tests {
             WindowControlArea::Min,
         ] {
             assert_eq!(
-                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, Some(area)),
+                native_mouse_down_action(true, NSEventType::NSLeftMouseDown, false, 1, Some(area)),
                 NativeMouseDownAction::PassThrough
             );
         }
@@ -3559,13 +3572,25 @@ mod tests {
                 true,
                 NSEventType::NSLeftMouseUp,
                 false,
+                1,
                 Some(WindowControlArea::Drag),
             ),
             NativeMouseDownAction::PassThrough
         );
         assert_eq!(
-            native_mouse_down_action(false, NSEventType::NSLeftMouseDown, false, None),
+            native_mouse_down_action(false, NSEventType::NSLeftMouseDown, false, 1, None),
             NativeMouseDownAction::PassThrough
+        );
+        assert_eq!(
+            native_mouse_down_action(
+                true,
+                NSEventType::NSLeftMouseDown,
+                false,
+                2,
+                Some(WindowControlArea::Drag),
+            ),
+            NativeMouseDownAction::SuppressImplicitMove,
+            "the application must receive a double-click on a drag region"
         );
     }
 

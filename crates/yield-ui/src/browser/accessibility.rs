@@ -1378,7 +1378,7 @@ impl Browser {
                     TRANSIENT_SENSITIVITY,
                     "Transient sensitivity",
                     Some(self.transient_markers.sensitivity_label().into()),
-                    has_waveform,
+                    true,
                 ),
                 toggle(
                     METRONOME,

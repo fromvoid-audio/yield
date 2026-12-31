@@ -75,6 +75,15 @@ impl GridTempoPersistence {
         self.binding = None;
         self.local = false;
     }
+
+    /// Whether the current waveform's saved tempo has yet to arrive.
+    pub(super) fn is_loading(&self) -> bool {
+        !self.local
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|binding| binding.prior.is_none())
+    }
 }
 
 pub(super) fn load_for_waveform(browser: &mut Browser, cx: &mut Context<Browser>) -> bool {

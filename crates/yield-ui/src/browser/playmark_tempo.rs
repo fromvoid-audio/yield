@@ -136,6 +136,15 @@ pub(super) fn authored_bpm(browser: &Browser) -> Option<f64> {
     authored_value(browser).map(SourcePlaymarkTempo::bpm)
 }
 
+/// Whether the current waveform's authored tempo has yet to arrive.
+pub(super) fn is_loading(browser: &Browser) -> bool {
+    browser
+        .playmark_tempo
+        .load
+        .as_ref()
+        .is_some_and(|load| load.result.is_none() && load.matches(browser))
+}
+
 pub(super) fn authored_value(browser: &Browser) -> Option<SourcePlaymarkTempo> {
     let load = browser
         .playmark_tempo

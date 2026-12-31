@@ -348,6 +348,8 @@ pub(crate) struct Browser {
     /// Stands in for native accessibility focus, which needs a real window.
     #[cfg(all(test, target_os = "macos"))]
     test_control_focus: Option<(&'static str, FocusHandle)>,
+    #[cfg(test)]
+    toolbar_double_clicks: usize,
     focus_handle: FocusHandle,
     waveform_focus_handle: FocusHandle,
     volume_focus_handle: FocusHandle,
@@ -734,6 +736,8 @@ impl Browser {
             accessibility: None,
             #[cfg(all(test, target_os = "macos"))]
             test_control_focus: None,
+            #[cfg(test)]
+            toolbar_double_clicks: 0,
             focus_handle: cx.focus_handle(),
             waveform_focus_handle: cx.focus_handle(),
             volume_focus_handle: cx.focus_handle(),
