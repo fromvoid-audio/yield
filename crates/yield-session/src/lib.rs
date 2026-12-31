@@ -64,14 +64,14 @@ pub use catalog::{
     SOURCE_DISPLAY_LABEL_MAX_PATH_BYTES, SOURCE_DISPLAY_LABEL_MAX_PATHS,
     SOURCE_INDEX_PAGE_MAX_ENTRIES, SOURCE_TAG_PAGE_MAX_PAGE_SIZE, SOURCE_TAG_PAGE_MAX_PATH_BYTES,
     SOURCE_TAG_PAGE_MAX_PATHS, SOURCE_TAG_PAGE_MAX_PREFIX_BYTES, SOURCE_TAG_PAGE_MAX_TAG_IDS,
-    SimilarityAspect, SimilarityCancellation, SimilarityCandidateOutcome,
-    SimilarityDispatchFailure, SourceCollectionHistorySelection, SourceCurationCommitReceipt,
-    SourceCurationOperationFailure, SourceCurationOperationFence, SourceCurationOperationOutcome,
-    SourceCurationTagFacts, SourceCurationUpdate, SourceDisplayLabelEntry,
-    SourceHarvestFactsRequest, SourceHarvestFilterRequest, SourceIndexInspectionError,
-    SourceSimilarityRequest, SourceSimilarityResult, SourceSimilarityRow,
-    SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage, SourceTagPageCursor,
-    SourceTagPageEntry, VerifiedSourceRoot, resolve_source_root,
+    SamplePreparation, SamplePreparationUpdate, SimilarityAspect, SimilarityCancellation,
+    SimilarityCandidateOutcome, SimilarityDispatchFailure, SourceCollectionHistorySelection,
+    SourceCurationCommitReceipt, SourceCurationOperationFailure, SourceCurationOperationFence,
+    SourceCurationOperationOutcome, SourceCurationTagFacts, SourceCurationUpdate,
+    SourceDisplayLabelEntry, SourceHarvestFactsRequest, SourceHarvestFilterRequest,
+    SourceIndexInspectionError, SourceSimilarityRequest, SourceSimilarityResult,
+    SourceSimilarityRow, SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage,
+    SourceTagPageCursor, SourceTagPageEntry, VerifiedSourceRoot, resolve_source_root,
 };
 use catalog::{CatalogService, CatalogSlot};
 use maintenance::{
@@ -593,6 +593,11 @@ impl SourceRegistryService {
     /// Submit one typed catalog command without waiting for catalog startup or worker I/O.
     pub fn submit_catalog(&self, command: CatalogCommand) -> Result<(), CatalogSubmitError> {
         catalog::submit(&self.catalog, command)
+    }
+
+    /// Ask a ready catalog to keep every registered source prepared in the background.
+    pub fn enable_sample_preparation(&self) {
+        catalog::enable_sample_preparation(&self.catalog);
     }
 
     /// Cancel an exact retained-index query, invalidating its handles and queued inspections.

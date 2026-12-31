@@ -152,8 +152,9 @@ pub use types::{
 };
 pub use util::normalize_relative_path;
 pub use write::{
-    FeatureMaintenanceMetrics, FeaturePruneCursor, FeaturePrunePage, FeatureRebuildMetrics,
-    ManifestCommitResult, ManifestEnrollmentEntry, ManifestEnrollmentError, ManifestEnrollmentKind,
+    FeatureMaintenanceMetrics, FeaturePreparationEntry, FeaturePreparationState,
+    FeaturePruneCursor, FeaturePrunePage, FeatureRebuildMetrics, ManifestCommitResult,
+    ManifestEnrollmentEntry, ManifestEnrollmentError, ManifestEnrollmentKind,
     ManifestEnrollmentReceipt, ManifestEnrollmentRequest, ManifestEnrollmentResult,
     SOURCE_COLLECTION_HISTORY_GROUP_MAX_BYTES, SOURCE_COLLECTION_HISTORY_GROUP_MAX_PATHS,
     SOURCE_CURATION_BATCH_LIMIT, SOURCE_LAYOUT_GENERATION_MAX_BYTES, SourceCollectionHistoryChange,

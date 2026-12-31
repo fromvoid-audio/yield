@@ -46,7 +46,7 @@ impl SourceWriter {
                 identity: &target.scope_id,
                 hash: &target.content_generation,
             },
-            Some(FEATURE_INPUT_MAX_BYTES),
+            Some(TRANSIENT_STREAM_MAX_BYTES),
         )
     }
 

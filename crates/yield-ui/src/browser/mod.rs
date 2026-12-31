@@ -127,6 +127,7 @@ mod preferences;
 mod random_audition;
 mod rating_decay;
 mod sample_list_scrollbar;
+mod sample_preparation;
 mod shortcut_help;
 mod sidebar;
 mod similar_sections;
@@ -409,6 +410,7 @@ pub(crate) struct Browser {
     waveform_detail: waveform_detail::WaveformDetailState,
     zero_crossing: zero_crossing::ZeroCrossingState,
     similar_sections: similar_sections::SimilarSectionsState,
+    sample_preparation: sample_preparation::SamplePreparationState,
     similarity_list: similarity_list::SimilarityListState,
     transient_markers: transient_markers::TransientMarkersState,
     bpm_snap_enabled: bool,
@@ -796,6 +798,7 @@ impl Browser {
             waveform_detail: waveform_detail::WaveformDetailState::default(),
             zero_crossing: zero_crossing::ZeroCrossingState::default(),
             similar_sections: similar_sections::SimilarSectionsState::default(),
+            sample_preparation: Default::default(),
             similarity_list: similarity_list::SimilarityListState::default(),
             transient_markers: transient_markers::TransientMarkersState::default(),
             bpm_snap_enabled: false,

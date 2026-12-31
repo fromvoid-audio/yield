@@ -25,11 +25,12 @@ pub use reservation_retry::{
     SourceAcquisitionMetricsSnapshot, source_acquisition_metrics_snapshot,
 };
 pub use source_writer::{
-    FeatureMaintenanceMetrics, FeaturePruneCursor, FeaturePrunePage, FeatureRebuildMetrics,
-    ManifestEnrollmentEntry, ManifestEnrollmentError, ManifestEnrollmentKind,
-    ManifestEnrollmentReceipt, ManifestEnrollmentRequest, ManifestEnrollmentResult,
-    SOURCE_COLLECTION_HISTORY_GROUP_MAX_BYTES, SOURCE_COLLECTION_HISTORY_GROUP_MAX_PATHS,
-    SOURCE_LAYOUT_ALGORITHM_V1, SOURCE_LAYOUT_CANONICAL_MAX_BYTES, SOURCE_LAYOUT_GENERATION_KEY,
+    FeatureMaintenanceMetrics, FeaturePreparationEntry, FeaturePreparationState,
+    FeaturePruneCursor, FeaturePrunePage, FeatureRebuildMetrics, ManifestEnrollmentEntry,
+    ManifestEnrollmentError, ManifestEnrollmentKind, ManifestEnrollmentReceipt,
+    ManifestEnrollmentRequest, ManifestEnrollmentResult, SOURCE_COLLECTION_HISTORY_GROUP_MAX_BYTES,
+    SOURCE_COLLECTION_HISTORY_GROUP_MAX_PATHS, SOURCE_LAYOUT_ALGORITHM_V1,
+    SOURCE_LAYOUT_CANONICAL_MAX_BYTES, SOURCE_LAYOUT_GENERATION_KEY,
     SOURCE_LAYOUT_GENERATION_MAX_BYTES, SOURCE_WAL_BINDING_MAX_BYTES,
     SourceCollectionHistoryChange, SourceCollectionHistoryExecution, SourceCollectionHistoryGroup,
     SourceCollectionHistorySelection, SourceCommandId, SourceFeaturePublicationMetrics,

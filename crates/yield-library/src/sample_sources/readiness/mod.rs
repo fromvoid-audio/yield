@@ -33,7 +33,7 @@ pub use snapshot::{
 };
 #[cfg(test)]
 pub(crate) use store::reconcile_readiness_with_hook;
-pub(crate) use store::{FEATURE_ARTIFACT_SCHEMA, ReadinessWakeQualification};
+pub(crate) use store::{FEATURE_ARTIFACT_SCHEMA, ReadinessWakeQualification, has_feature_decoder};
 pub use store::{
     ReadinessCompatibilityCleanup, ReadinessDeltaPublicationOutcome,
     ReadinessEmbeddingArtifactTarget, ReadinessError, ReadinessPublicationOrigin,

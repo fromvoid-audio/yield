@@ -124,6 +124,47 @@ mod fixtures {
         });
     }
     #[gpui::test]
+    fn unprepared_samples_show_a_source_count_and_failed_ones_a_mark(cx: &mut TestAppContext) {
+        use yield_session::{CatalogEvent, SamplePreparation, SamplePreparationUpdate};
+        cx.set_global(crate::theme::ActiveTheme::default());
+        // A window's debug bounds outlive the frame that drew them, so each state gets its own.
+        let mut show = |second: SamplePreparation| {
+            let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));
+            cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+            browser.update(cx, |view, cx| {
+                install(view);
+                let activation = view.catalog_activation.as_ref().unwrap();
+                let update = SamplePreparationUpdate {
+                    source_id: activation.source_id.clone(),
+                    lifecycle_generation: activation.lifecycle_generation,
+                    replaces_all: true,
+                    changes: vec![
+                        ("anchor.wav".into(), SamplePreparation::Ready),
+                        ("same.wav".into(), second),
+                        ("missing.wav".into(), SamplePreparation::Ready),
+                    ],
+                    ready: 2,
+                    total: 3,
+                };
+                assert!(view.apply_catalog_event(CatalogEvent::SamplePreparation(update), cx));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let marks = [
+                "sample-preparation-problem-0",
+                "sample-preparation-problem-1",
+                "sample-preparation-problem-2",
+            ]
+            .into_iter()
+            .filter(|mark| cx.debug_bounds(mark).is_some())
+            .count();
+            (cx.debug_bounds("source-preparation-0").is_some(), marks)
+        };
+        assert_eq!(show(SamplePreparation::Pending), (true, 0));
+        assert_eq!(show(SamplePreparation::Failed), (false, 1));
+        assert_eq!(show(SamplePreparation::Ready), (false, 0));
+    }
+    #[gpui::test]
     fn similarity_admission_is_bounded_to_visible_candidates(cx: &mut TestAppContext) {
         cx.set_global(crate::theme::ActiveTheme::default());
         let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));

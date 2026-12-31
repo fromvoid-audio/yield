@@ -260,6 +260,13 @@ impl SourceRegistryGlobal {
             .delete_profile_tag_vocabulary_for_acquisition(acquisition, expected_revision, label)
     }
 
+    /// Keep every registered source prepared in the background once the catalog is ready.
+    pub(crate) fn enable_sample_preparation(&self) {
+        if let Some(service) = &self.service {
+            service.enable_sample_preparation();
+        }
+    }
+
     /// Submit one typed catalog command through the profile-owned session service.
     pub(crate) fn submit_catalog(&self, command: CatalogCommand) -> Result<(), CatalogSubmitError> {
         #[cfg(test)]

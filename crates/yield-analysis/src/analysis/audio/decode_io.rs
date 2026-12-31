@@ -292,14 +292,13 @@ mod tests {
     }
 }
 
-/// Decode an admitted WAV buffer using the existing bounded v1 preparation pipeline.
+/// Decode an admitted WAV stream using the existing bounded v1 preparation pipeline.
 /// This entrypoint opens no path and decodes at most the existing eight-second window.
-pub(crate) fn decode_feature_wav_bytes(
-    bytes: &[u8],
+pub(crate) fn decode_feature_wav(
+    input: impl std::io::Read,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<AnalysisAudio, String> {
-    let pcm =
-        super::wav_pcm::decode_pcm(bytes, Some(8), cancel).map_err(|error| error.message())?;
+    let pcm = super::wav_pcm::decode_pcm_prefix(input, 8, cancel)?;
     let mut mono = Vec::new();
     downmix_to_mono_into(&mut mono, pcm.samples(), pcm.channels());
     let mut resampled = Vec::new();

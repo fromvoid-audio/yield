@@ -220,7 +220,7 @@ mod fixtures {
         service.shutdown();
     }
     #[test]
-    fn feature_request_invalid_engine_bytes_block_with_durable_retry_and_no_ready() {
+    fn feature_request_invalid_engine_bytes_block_permanently_and_never_ready() {
         let f = Fixture::new("feature-request-invalid-wav");
         fs::write(f.root.path().join("tone.wav"), b"invalid real WAV bytes").unwrap();
         let source = SourceId::from_string("feature-request-invalid-wav");
@@ -245,9 +245,8 @@ mod fixtures {
         );
         assert_eq!(counts(&f, &source), (0, 0));
         let retained: (String,String) = observer(&f,&source).query_row("SELECT status,failure_kind FROM analysis_jobs WHERE readiness_stage='analysis_features'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(retained, ("failed".into(), "retryable".into()));
-        // A fresh request publishes preparation again. The actual clock may cross the
-        // retained one-second deadline: either defer, or genuinely retry and fail decoding.
+        assert_eq!(retained, ("failed".into(), "permanent".into()));
+        // The same bytes cannot succeed later, so a fresh request does not decode them again.
         service
             .submit(command(
                 &source,
@@ -257,21 +256,12 @@ mod fixtures {
             ))
             .unwrap();
         preparation(&service, 2, true);
-        match state(&service, 2) {
+        assert_eq!(
+            state(&service, 2),
             FeatureAnalysisState::Blocked {
-                reason: FeatureAnalysisBlocker::NotClaimable,
-            } => {}
-            FeatureAnalysisState::Queued => {
-                assert_eq!(state(&service, 2), FeatureAnalysisState::Running);
-                assert_eq!(
-                    state(&service, 2),
-                    FeatureAnalysisState::Blocked {
-                        reason: FeatureAnalysisBlocker::Computation,
-                    }
-                );
+                reason: FeatureAnalysisBlocker::NotClaimable
             }
-            other => panic!("retry must defer or perform real failed computation: {other:?}"),
-        }
+        );
         assert_eq!(counts(&f, &source), (0, 0));
         assert_analysis_metrics(&service, (2, 0, 0, 2, 0, 0, 2, 0));
         service.shutdown();

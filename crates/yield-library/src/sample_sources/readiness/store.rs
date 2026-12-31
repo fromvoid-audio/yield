@@ -2,6 +2,7 @@ pub(crate) use feature_artifact::SCHEMA as FEATURE_ARTIFACT_SCHEMA;
 mod error;
 mod feature_artifact;
 mod persistence;
+pub(crate) use persistence::has_feature_decoder;
 mod reconcile;
 mod similarity;
 mod view;

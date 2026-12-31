@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(crate) use streamed_manifest::has_feature_decoder;
 pub(super) use streamed_manifest::{current_target, publish, validate_audit};
 
 use blake3::Hasher;

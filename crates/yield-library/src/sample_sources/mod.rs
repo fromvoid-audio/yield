@@ -26,9 +26,9 @@ pub use audio_support::{
 pub use db::normalize_relative_path;
 pub use db::{
     BrowserFileMetadata, BrowserMetadataCursor, BrowserMetadataPage, BrowserMetadataSnapshot,
-    DB_FILE_NAME, ExistingFileMetadataUpdate, FeatureMaintenanceMetrics, FeaturePruneCursor,
-    FeaturePrunePage, FeatureRebuildMetrics, ManifestCommitResult, Rating,
-    SOURCE_CURATION_BATCH_LIMIT, SOURCE_CURATION_MAX_TAG_LABEL_BYTES,
+    DB_FILE_NAME, ExistingFileMetadataUpdate, FeatureMaintenanceMetrics, FeaturePreparationEntry,
+    FeaturePreparationState, FeaturePruneCursor, FeaturePrunePage, FeatureRebuildMetrics,
+    ManifestCommitResult, Rating, SOURCE_CURATION_BATCH_LIMIT, SOURCE_CURATION_MAX_TAG_LABEL_BYTES,
     SOURCE_CURATION_TAG_FACTS_MAX_PATHS, SOURCE_DISPLAY_LABEL_MAX_OUTPUT_BYTES,
     SOURCE_DISPLAY_LABEL_MAX_PATH_BYTES, SOURCE_DISPLAY_LABEL_MAX_PATHS,
     SOURCE_LAYOUT_GENERATION_MAX_BYTES, SOURCE_REGISTRY_REFERENCE_MAX_BYTES,

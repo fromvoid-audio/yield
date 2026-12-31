@@ -4,15 +4,21 @@ Similarity tools help you move by sound instead of only by folder name, filename
 
 ## Automatic Similarity Processing
 
-Similarity search and Starmap depend on source processing, which reconciles automatically after source changes. Use **Process Source** only to prioritize that source.
+Yield prepares the open source for similarity in the background. It picks up new and changed files after each scan, and continues where it stopped the next time you open the source.
 
-Large sources can take time to process. Yield keeps browsing responsive while processing work runs in the background.
+The sample list shows the progress:
+
+- **Grey name:** the file was found but is not prepared yet.
+- **Normal name:** the file is ready for similarity search.
+- **Normal name with `!`:** the file cannot be prepared. Hover over the mark to see why.
+
+While files are outstanding, the source shows a count such as `3,200 / 5,223`. Similarity currently supports WAV files up to 256 MB.
 
 ## Similarity Search
 
 Similarity search uses the selected sample as the reference sound.
 
-- Wait for automatic source processing when the source has just changed.
+- If the reference sample is still grey, wait for its name to turn normal.
 - Select a sample to use as the reference.
 - Use similarity search to focus the list around related sounds.
 - Combine similarity with folder scope, search text, tags, ratings, collections, playback type, and Harvest filters.

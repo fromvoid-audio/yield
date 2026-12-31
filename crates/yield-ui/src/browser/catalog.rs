@@ -866,11 +866,18 @@ impl Browser {
                 if let Some(activation) = self.catalog_activation.as_mut() {
                     activation.registered = true;
                 }
+                cx.update_global::<SourceRegistryGlobal, _>(|global, _| {
+                    global.enable_sample_preparation();
+                });
                 self.catalog_pending_command = Some(CatalogCommandIntent::Audit {
                     source_id,
                     lifecycle_generation,
                 });
                 self.set_scan_status("Auditing source catalog…".to_string());
+                true
+            }
+            CatalogEvent::SamplePreparation(update) => {
+                self.sample_preparation.apply(update);
                 true
             }
             CatalogEvent::SnapshotReady { .. } => {
@@ -891,7 +898,8 @@ impl Browser {
                         scope,
                         match origin {
                             SourceContentDigestOrigin::Transients(id) => Some(*id),
-                            SourceContentDigestOrigin::DigestOnly(_) => None,
+                            SourceContentDigestOrigin::DigestOnly(_)
+                            | SourceContentDigestOrigin::Preparation => None,
                         },
                         *committed_revision,
                         entry,
@@ -1539,6 +1547,9 @@ fn catalog_event_identity(event: &CatalogEvent) -> Option<(SourceId, u64)> {
         }
         CatalogEvent::TransientMarkersCompleted { request, .. } => {
             Some((request.source_id().clone(), request.lifecycle_generation()))
+        }
+        CatalogEvent::SamplePreparation(update) => {
+            Some((update.source_id.clone(), update.lifecycle_generation))
         }
         CatalogEvent::SourceContentDigestCommitted { scope, .. } => {
             Some((scope.source_id.clone(), scope.lifecycle_generation))
