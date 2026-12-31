@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicBool, Ordering},
 };
-pub(super) use streamed_manifest::{publish, validate_audit};
+pub(super) use streamed_manifest::{current_target, publish, validate_audit};
 
 use blake3::Hasher;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -86,7 +86,6 @@ pub(super) fn replace_readiness_targets_inner(
         targets,
         updated_at,
         cancel,
-        false,
     )
 }
 
@@ -103,7 +102,6 @@ pub(super) fn replace_readiness_targets_owned(
     targets: &[ReadinessTarget],
     updated_at: i64,
     cancel: Option<&AtomicBool>,
-    audited_index_evidence: bool,
 ) -> Result<(), ReadinessError> {
     validate_publication_ownership(&*connection, ownership, origin)?;
     validate_publication_text_bounds(source_id, contract_version, targets, &[])?;
@@ -174,22 +172,6 @@ pub(super) fn replace_readiness_targets_owned(
         insert_target(&tx, target, updated_at)?;
         if target.scope_kind == ReadinessScopeKind::File {
             refresh_work_metadata(&tx, target)?;
-        }
-        if audited_index_evidence && target.stage == ReadinessStage::IndexedIdentity {
-            cancellation_checkpoint(cancel)?;
-            tx.execute(
-                "INSERT INTO source_readiness_artifacts (
-                    source_id, scope_kind, scope_id, relative_path, stage,
-                    artifact_version, source_generation, content_generation, artifact_ref, completed_at
-                 ) VALUES (?1, 'file', ?2, NULL, 'indexed_identity', ?3, ?4, ?5, NULL, ?6)
-                 ON CONFLICT(source_id, scope_kind, scope_id, stage) DO UPDATE SET
-                    relative_path = NULL, artifact_version = excluded.artifact_version,
-                    source_generation = excluded.source_generation,
-                    content_generation = excluded.content_generation,
-                    artifact_ref = NULL, completed_at = excluded.completed_at",
-                params![target.source_id, target.scope_id, target.required_version,
-                    target.source_generation, target.content_generation, updated_at],
-            )?;
         }
     }
     cancellation_checkpoint(cancel)?;
@@ -961,7 +943,7 @@ fn refresh_work_metadata(
     tx: &Transaction<'_>,
     target: &ReadinessTarget,
 ) -> Result<usize, rusqlite::Error> {
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE analysis_jobs
          SET relative_path = ?1,
              source_generation = ?2
@@ -973,17 +955,17 @@ fn refresh_work_metadata(
            AND artifact_version = ?7
            AND content_generation = ?8
            AND (?4 = 'file' OR source_generation = ?2)",
-        params![
-            target.relative_path.as_deref().unwrap_or(""),
-            target.source_generation,
-            target.source_id,
-            target.scope_kind.as_str(),
-            target.scope_id,
-            target.stage.as_str(),
-            target.required_version,
-            target.content_generation,
-        ],
-    )
+    )?
+    .execute(params![
+        target.relative_path.as_deref().unwrap_or(""),
+        target.source_generation,
+        target.source_id,
+        target.scope_kind.as_str(),
+        target.scope_id,
+        target.stage.as_str(),
+        target.required_version,
+        target.content_generation,
+    ])
 }
 
 fn persist_deficit(
@@ -2291,24 +2273,24 @@ fn insert_target(
     target: &ReadinessTarget,
     updated_at: i64,
 ) -> Result<(), rusqlite::Error> {
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO source_readiness_targets (
             source_id, scope_kind, scope_id, relative_path, stage, required_version,
             source_generation, content_generation, eligibility, updated_at
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            target.source_id,
-            target.scope_kind.as_str(),
-            target.scope_id,
-            target.relative_path,
-            target.stage.as_str(),
-            target.required_version,
-            target.source_generation,
-            target.content_generation,
-            target.eligibility.as_str(),
-            updated_at,
-        ],
-    )?;
+    )?
+    .execute(params![
+        target.source_id,
+        target.scope_kind.as_str(),
+        target.scope_id,
+        target.relative_path,
+        target.stage.as_str(),
+        target.required_version,
+        target.source_generation,
+        target.content_generation,
+        target.eligibility.as_str(),
+        updated_at,
+    ])?;
     Ok(())
 }
 

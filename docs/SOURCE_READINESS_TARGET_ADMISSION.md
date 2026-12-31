@@ -7,15 +7,15 @@ real job without constructing a readiness matrix in a fixture or GUI process.
 This callable command is a prerequisite of the catalog/session/GPUI adapter
 OPT-1708; that production adapter is now implemented.
 
-The initial contract `yield-audited-feature-matrix-v1` admits at most 256 files,
-128 KiB combined path/identity/hash input, 1024 bytes per path, 512 per identity
-and a lowercase full-file BLAKE3 hex digest. SQL checks byte lengths and types
-before materializing strings, and reads at most 257 rows. Missing/pending hashes,
-duplicate identities, invalid paths, incomplete or stale audit metadata, changed
-owner/root/revision and cancellation fail before target mutation. This bounded
-small-source route remains supported. Its row/aggregate-text budget rejection now
-falls back to [bounded streamed publication](SOURCE_STREAMED_READINESS_PUBLICATION.md)
-(OPT-2072), rather than rejecting every larger valid manifest.
+The contract `yield-audited-feature-matrix-v1` is published by the
+[streamed publisher](SOURCE_STREAMED_READINESS_PUBLICATION.md) once per committed
+manifest revision; later requests at that revision reuse the published matrix.
+Files whose full-file hash is still pending are left out, so they do not block
+the rest of their source, and join when a later revision carries their hash.
+Files without a feature decoder (currently everything except WAV) are published
+as unsupported. Invalid paths or hashes, duplicate identities, incomplete or
+stale audit metadata, changed owner/root/revision and cancellation still fail
+before any target changes.
 
 The source generation is the current authoritative manifest revision. Readiness
 publication revisions increment under the sole writer. Existing incompatible

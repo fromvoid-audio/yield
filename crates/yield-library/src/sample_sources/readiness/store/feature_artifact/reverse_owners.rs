@@ -30,11 +30,11 @@ pub(super) fn record(
         return Ok(());
     }
     let count: i64 = connection.query_row(
-        "SELECT count(*) FROM (SELECT 1 FROM source_feature_reverse_owners LIMIT 4097)",
+        "SELECT count(*) FROM source_feature_reverse_owners",
         [],
         |r| r.get(0),
     )?;
-    if count >= 4096 {
+    if count >= MAX_ARTIFACTS {
         return Err(ReadinessError::FeatureArtifactCapacity);
     }
     let before = connection.total_changes();

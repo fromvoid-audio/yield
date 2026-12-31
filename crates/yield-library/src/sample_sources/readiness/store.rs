@@ -355,7 +355,6 @@ impl<'connection> ReadinessStore<'connection> {
             publication.targets,
             publication.updated_at,
             None,
-            false,
         )
     }
 
@@ -378,32 +377,16 @@ impl<'connection> ReadinessStore<'connection> {
             publication.targets,
             publication.updated_at,
             Some(cancel),
-            false,
         )
     }
 
-    /// Internal audited-manifest publication; callers must derive the complete matrix
-    /// from the retained source's bounded, current authoritative manifest.
-    pub(crate) fn publish_audited_manifest_targets(
-        &mut self,
-        origin: &ReadinessPublicationOrigin,
-        publication: &ReadinessTargetPublication<'_>,
-        cancel: &AtomicBool,
-    ) -> Result<(), ReadinessError> {
-        persistence::replace_readiness_targets_owned(
-            self.connection,
-            &self.ownership,
-            origin,
-            publication.source_id,
-            publication.source_generation,
-            publication.readiness_revision,
-            publication.availability,
-            publication.contract_version,
-            publication.targets,
-            publication.updated_at,
-            Some(cancel),
-            true,
-        )
+    /// Return one feature target when the visible matrix already matches this audited revision.
+    pub(crate) fn current_feature_manifest_target(
+        &self,
+        fence: &crate::sample_sources::db::SourceReferenceFence,
+        relative_path: &std::path::Path,
+    ) -> Result<Option<ReadinessTarget>, ReadinessError> {
+        persistence::current_target(self.connection, fence, relative_path)
     }
 
     /// Internal whole-manifest publication under the original retained writer/audit fence.
@@ -414,6 +397,7 @@ impl<'connection> ReadinessStore<'connection> {
         relative_path: &std::path::Path,
         updated_at: i64,
         cancel: &AtomicBool,
+        max_elapsed: std::time::Duration,
         checkpoint: &mut dyn FnMut(usize),
     ) -> Result<ReadinessTarget, ReadinessError> {
         let origin = self.capture_publication_origin()?;
@@ -425,6 +409,7 @@ impl<'connection> ReadinessStore<'connection> {
             relative_path,
             updated_at,
             cancel,
+            max_elapsed,
             checkpoint,
         )
         .map_err(|error| match error {

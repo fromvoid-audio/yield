@@ -31,6 +31,10 @@ CREATE INDEX IF NOT EXISTS idx_source_feature_reverse_source ON source_feature_r
 CREATE INDEX IF NOT EXISTS idx_wav_feature_identity_path ON wav_files(file_identity,path);
 CREATE INDEX IF NOT EXISTS idx_analysis_feature_inverse ON analysis_jobs(source_id,readiness_scope_id,artifact_version,content_generation,status);";
 
+/// Payload rows retained per source, matching the largest admitted feature manifest.
+/// Tests fill the smaller bound to exercise rejection without writing a 100 MB fixture.
+const MAX_ARTIFACTS: i64 = if cfg!(test) { 4096 } else { 131_072 };
+
 fn current_target(
     connection: &Connection,
     key: &FeatureArtifactKey,
@@ -164,7 +168,7 @@ pub(super) fn publish(
     let count: i64 = tx.query_row("SELECT count(*) FROM source_feature_artifacts", [], |r| {
         r.get(0)
     })?;
-    if count >= 4096 {
+    if count >= MAX_ARTIFACTS {
         return Err(ReadinessError::FeatureArtifactCapacity);
     }
     let outcome = super::work::complete_readiness_work_in_transaction(
