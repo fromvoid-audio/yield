@@ -1,10 +1,8 @@
 # Streamed audited readiness publication (OPT-2072)
 
-The production `SourceWriter::prepare_feature_readiness_target` keeps its small
-256-file/128-KiB path and falls back to the retained writer's streamed publisher
-when that bounded preflight reaches its row or aggregate-text limit. The initial
-preflight is bounded, not a second full manifest scan. The same real catalog
-request now admits larger sources without constructing a whole resident matrix.
+`SourceWriter::prepare_feature_readiness_target` publishes every source, small or
+large, through this one streamed path and never builds a whole resident matrix.
+If the current revision's matrix is already published, it is reused.
 
 One SQLite transaction holds the audited manifest snapshot. Keyset pages contain
 at most 64 rows and 128 KiB path/identity/hash text; SQL checks storage class/byte
@@ -16,7 +14,7 @@ bounded containers have a conservative one-MiB representation budget, independen
 of source cardinality. Existing SQLite cache/OS allocations are separate; this is
 not a process RSS or physical-storage guarantee.
 
-Each attempt admits at most 16,384 files and two seconds of SQLite work. A SQLite
+Each attempt admits at most 131,072 files and ten seconds of SQLite work. A SQLite
 VM progress deadline bounds otherwise long scans/joins; cancellation is checked
 between row/page/target operations and at finalization. SQL work interrupted by
 the deadline becomes AdmissionBudget; the product reports preparation's work
@@ -41,7 +39,7 @@ membership contract remains zero because embedding/layout producers are still
 unconnected; the unsupported layout target separately binds all actual manifest
 members. WAV features remain eligible; no other stage becomes falsely complete.
 Existing unchanged feature payload/marker/work survive publication. Incompatible
-contracts, unavailable/pending hashes, duplicate identities, invalid paths,
+contracts, malformed hashes, duplicate identities, invalid paths,
 incomplete audit, cancellation, owner/revision/root changes or limits roll back.
 
 The transaction is the temporary staging boundary. Other read connections see

@@ -6,6 +6,8 @@ mod fixtures {
         FeatureArtifactPayload, FeatureArtifactPublication, ReadinessClassification,
         ReadinessDeficit, ReadinessEligibility,
     };
+    use rusqlite::OptionalExtension;
+    use std::time::Duration;
 
     fn setup() -> (CurationFixture, SourceWriter) {
         let mut f = CurationFixture::new_profile_bound();
@@ -229,7 +231,6 @@ mod fixtures {
     #[test]
     fn manifest_readiness_invalid_manifest_values_never_publish_partial_targets() {
         for sql in [
-            "UPDATE wav_files SET content_hash=NULL WHERE path='two.wav'",
             "UPDATE wav_files SET content_hash='pending-deep-hash' WHERE path='two.wav'",
             "UPDATE wav_files SET content_hash=upper(content_hash) WHERE path='two.wav'",
             "UPDATE wav_files SET file_identity=NULL WHERE path='two.wav'",
@@ -259,38 +260,114 @@ mod fixtures {
         }
     }
 
+    fn feature_eligibility(writer: &SourceWriter, path: &str) -> Option<String> {
+        writer
+            .catalog_database()
+            .connection
+            .query_row(
+                "SELECT eligibility FROM source_readiness_targets
+                 WHERE stage='analysis_features' AND relative_path=?1",
+                [path],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
     #[test]
-    fn manifest_readiness_rejects_row_and_total_byte_limits_before_publication() {
-        for large_bytes in [false, true] {
-            let (_f, mut writer) = setup();
-            let revision = writer.current_revision().unwrap();
-            for i in 0..=SourceWriter::FEATURE_READINESS_MAX_FILES {
-                let name = if large_bytes {
-                    format!("{}-{i}.wav", "p".repeat(990))
-                } else {
-                    format!("extra-{i}.wav")
-                };
-                writer.catalog_database().connection.execute(
-                    "INSERT INTO wav_files(path,file_size,modified_ns,file_identity,content_hash,missing,extension) VALUES (?1,1,1,?2,?3,0,'wav')",
-                    rusqlite::params![name, format!("extra-{i}"), "a".repeat(64)]).unwrap();
-            }
-            let error = writer
-                .prepare_bounded_feature_readiness_target(
-                    &revision,
-                    Path::new("one.wav"),
-                    30,
-                    &AtomicBool::new(false),
+    fn unhashed_and_undecodable_files_do_not_block_their_source() {
+        for extra_files in [0, 300] {
+            let (f, writer) = setup();
+            let mut writer = grow_manifest(&f, writer, extra_files, false);
+            writer
+                .catalog_database()
+                .connection
+                .execute_batch(
+                    "UPDATE wav_files SET content_hash=NULL WHERE path='two.wav';
+                     INSERT INTO wav_files(path,file_size,modified_ns,file_identity,content_hash,missing,extension)
+                     VALUES ('loop.aif',1,1,'aiff-identity',printf('%064d',7),0,'aif');",
                 )
-                .unwrap_err();
-            assert!(
-                matches!(
-                    error,
-                    SourceWriterError::InvalidRequest("feature manifest byte limit")
-                ) == large_bytes,
-                "{error:?}"
+                .unwrap();
+            let revision = writer.current_revision().unwrap();
+            assert_eq!(
+                publish(&mut writer).relative_path.as_deref(),
+                Some("one.wav")
             );
-            assert_eq!(counts(&writer), (0, 0, 0));
+            assert_eq!(
+                feature_eligibility(&writer, "one.wav").as_deref(),
+                Some("eligible")
+            );
+            assert_eq!(
+                feature_eligibility(&writer, "loop.aif").as_deref(),
+                Some("unsupported")
+            );
+            assert_eq!(feature_eligibility(&writer, "two.wav"), None);
+            // Neither file is itself claimable, and asking must keep the published generation.
+            let published = counts(&writer);
+            for path in ["two.wav", "loop.aif"] {
+                assert!(
+                    writer
+                        .prepare_feature_readiness_target(
+                            &revision,
+                            Path::new(path),
+                            31,
+                            &AtomicBool::new(false)
+                        )
+                        .is_err(),
+                    "{path}"
+                );
+                assert_eq!(counts(&writer), published);
+            }
         }
+    }
+
+    #[test]
+    fn current_revision_reuses_its_published_matrix_for_every_file() {
+        let (_f, mut writer) = setup();
+        let first = publish(&mut writer);
+        let readiness_revision = |writer: &SourceWriter| -> i64 {
+            writer
+                .catalog_database()
+                .connection
+                .query_row(
+                    "SELECT readiness_revision FROM source_readiness_sources",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let published = readiness_revision(&writer);
+        let revision = writer.current_revision().unwrap();
+        let second = writer
+            .prepare_feature_readiness_target(
+                &revision,
+                Path::new("two.wav"),
+                31,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(second.relative_path.as_deref(), Some("two.wav"));
+        assert_ne!(second.scope_id, first.scope_id);
+        assert_eq!(readiness_revision(&writer), published);
+        // A damaged target is not trusted: the whole generation is published again.
+        writer
+            .catalog_database()
+            .connection
+            .execute(
+                "DELETE FROM source_readiness_targets WHERE relative_path='two.wav'",
+                [],
+            )
+            .unwrap();
+        let repaired = writer
+            .prepare_feature_readiness_target(
+                &revision,
+                Path::new("two.wav"),
+                32,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(repaired, second);
+        assert!(readiness_revision(&writer) > published);
     }
 
     #[test]
@@ -405,8 +482,11 @@ mod fixtures {
                 30,
                 &AtomicBool::new(false)
             ),
-            Err(SourceWriterError::InvalidRequest(
-                "incompatible feature readiness contract"
+            Err(SourceWriterError::Readiness(
+                crate::sample_sources::readiness::ReadinessError::InvalidPersistedReadinessValue {
+                    field: "contract",
+                    ..
+                }
             ))
         ));
         assert_eq!(counts(&writer), (7, 2, 1));
@@ -464,12 +544,21 @@ mod fixtures {
         cancel: &AtomicBool,
         callback: &mut dyn FnMut(usize),
     ) -> Result<ReadinessTarget, SourceWriterError> {
+        stream_within(writer, cancel, Duration::from_secs(10), callback)
+    }
+    fn stream_within(
+        writer: &mut SourceWriter,
+        cancel: &AtomicBool,
+        max_elapsed: Duration,
+        callback: &mut dyn FnMut(usize),
+    ) -> Result<ReadinessTarget, SourceWriterError> {
         let revision = writer.current_revision().unwrap();
         writer.stream_feature_readiness_with_checkpoint_for_test(
             &revision,
             Path::new("one.wav"),
             50,
             cancel,
+            max_elapsed,
             callback,
         )
     }
@@ -534,7 +623,7 @@ mod fixtures {
         );
         assert_eq!(current.content_generation, target.content_generation);
         assert!(current.source_generation > target.source_generation);
-        let again = publish(&mut writer); // actual public small-admission fallback to streaming
+        let again = publish(&mut writer);
         assert_eq!(again, current);
         assert_eq!(counts(&writer), (3079, 1027, 1));
         let db = writer.into_catalog_database();
@@ -613,7 +702,6 @@ mod fixtures {
     fn streamed_manifest_readiness_late_bad_rows_duplicate_identity_and_trigger_failures_are_atomic()
      {
         for sql in [
-            "UPDATE wav_files SET content_hash=NULL WHERE path='extra-00250.wav'",
             "UPDATE wav_files SET content_hash='pending-deep-hash' WHERE path='extra-00250.wav'",
             "UPDATE wav_files SET file_identity=(SELECT file_identity FROM wav_files WHERE path='extra-00000.wav') WHERE path='extra-00250.wav'",
             "CREATE TRIGGER break_stream AFTER INSERT ON source_readiness_targets WHEN NEW.relative_path='extra-00250.wav' BEGIN SELECT RAISE(ABORT,'stream rollback fixture'); END",
@@ -670,9 +758,10 @@ mod fixtures {
         let (f, mut writer) = setup();
         publish(&mut writer);
         let mut writer = grow_manifest(&f, writer, 300, false);
-        let error = stream(&mut writer, &AtomicBool::new(false), &mut |files| {
+        let budget = Duration::from_millis(500);
+        let error = stream_within(&mut writer, &AtomicBool::new(false), budget, &mut |files| {
             if files == 64 {
-                std::thread::sleep(std::time::Duration::from_millis(2100));
+                std::thread::sleep(budget);
             }
         })
         .unwrap_err();
@@ -702,6 +791,7 @@ mod fixtures {
                 Path::new("one.wav"),
                 50,
                 &AtomicBool::new(false),
+                Duration::from_secs(10),
                 &mut |_| {},
             )
             .unwrap_err();

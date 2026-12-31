@@ -13,8 +13,64 @@ use std::{
 const CONTRACT: &str = "yield-audited-feature-matrix-v1";
 const PAGE_ROWS: usize = 64;
 const PAGE_BYTES: usize = 128 * 1024;
-const MAX_FILES: usize = 16_384;
-const MAX_ELAPSED: Duration = Duration::from_secs(2);
+const MAX_FILES: usize = 131_072;
+
+/// Files with a feature decoder. Keep in step with [`FEATURE_FORMAT_SQL`], which rechecks the
+/// persisted matrix independently.
+fn has_feature_decoder(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
+}
+const FEATURE_FORMAT_SQL: &str = "lower(substr(path,-4))='.wav'";
+
+/// Manifest rows admitted to the matrix. A file without its full hash has no content generation
+/// yet; it joins when the hash is committed, which also advances the source revision.
+fn admitted_rows() -> String {
+    format!(
+        "missing=0 AND content_hash IS NOT NULL AND {}",
+        crate::sample_sources::supported_audio_where_clause()
+    )
+}
+
+/// Read one feature target from an already published matrix for this exact audited revision.
+pub(in crate::sample_sources::readiness::store) fn current_target(
+    connection: &Connection,
+    fence: &SourceReferenceFence,
+    requested: &Path,
+) -> Result<Option<ReadinessTarget>, ReadinessError> {
+    validate_audit(connection, fence)?;
+    let source = fence.source_revision().source_id().as_str();
+    let Some(path) = requested.to_str() else {
+        return Ok(None);
+    };
+    let row: Option<(String, i64, String)> = connection
+        .query_row(
+            "SELECT t.scope_id, t.source_generation, t.content_generation
+             FROM wav_files AS w
+             JOIN source_readiness_sources AS s ON s.source_id=?1
+             JOIN source_readiness_targets AS t ON t.source_id=s.source_id
+                AND t.scope_kind='file' AND t.scope_id=w.file_identity
+                AND t.stage='analysis_features'
+             WHERE w.path=?2 AND w.missing=0 AND w.content_hash=t.content_generation
+                AND s.availability='active' AND s.contract_version=?3 AND s.source_generation=?4
+                AND t.relative_path=w.path AND t.source_generation=s.source_generation
+                AND t.required_version='features-v1' AND t.eligibility='eligible'",
+            params![source, path, CONTRACT, fence.source_revision().revision()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(identity, generation, content)| {
+        ReadinessTarget::file(
+            source,
+            &identity,
+            path,
+            ReadinessStage::AnalysisFeatures,
+            "features-v1",
+            generation,
+            &content,
+        )
+    }))
+}
 
 fn checkpoint(cancel: &AtomicBool, deadline: Instant) -> Result<(), ReadinessError> {
     cancellation_checkpoint(Some(cancel))?;
@@ -113,9 +169,10 @@ pub(in crate::sample_sources::readiness::store) fn publish(
     requested: &Path,
     now: i64,
     cancel: &AtomicBool,
+    max_elapsed: Duration,
     observe_page: &mut dyn FnMut(usize),
 ) -> Result<ReadinessTarget, ReadinessError> {
-    let deadline = Instant::now() + MAX_ELAPSED;
+    let deadline = Instant::now() + max_elapsed;
     checkpoint(cancel, deadline)?;
     ownership.validate_publication_fence_identity(Some(fence.publication_fence()))?;
     validate_publication_ownership(connection, ownership, origin)?;
@@ -155,7 +212,7 @@ pub(in crate::sample_sources::readiness::store) fn publish(
         "DELETE FROM source_readiness_targets WHERE source_id=?1",
         [source],
     )?;
-    let filter = crate::sample_sources::supported_audio_where_clause();
+    let admitted = admitted_rows();
     let mut cursor: Option<String> = None;
     let mut all_membership = ReadinessMembership::default();
     let mut files = 0usize;
@@ -169,7 +226,7 @@ pub(in crate::sample_sources::readiness::store) fn publish(
                 CASE WHEN typeof(path)='text' AND length(CAST(path AS BLOB)) BETWEEN 1 AND 1024 THEN path END,
                 CASE WHEN typeof(file_identity)='text' AND length(CAST(file_identity AS BLOB)) BETWEEN 1 AND 512 THEN file_identity END,
                 CASE WHEN typeof(content_hash)='text' AND length(CAST(content_hash AS BLOB))=64 THEN content_hash END
-                FROM wav_files WHERE missing=0 AND {filter} AND (?1 IS NULL OR path>?1) ORDER BY path LIMIT 64"))?;
+                FROM wav_files WHERE {admitted} AND (?1 IS NULL OR path>?1) ORDER BY path LIMIT 64"))?;
             let mut rows = statement.query([cursor.as_deref()])?;
             let mut page = Vec::with_capacity(PAGE_ROWS);
             let mut bytes = 0usize;
@@ -222,7 +279,7 @@ pub(in crate::sample_sources::readiness::store) fn publish(
         for (path, identity, hash) in manifest {
             checkpoint(cancel, deadline)?;
             all_membership.add(&identity, &hash);
-            let supported = crate::sample_sources::is_supported_audio(Path::new(&path));
+            let supported = has_feature_decoder(Path::new(&path));
             for (stage, version) in [
                 (ReadinessStage::IndexedIdentity, "audited-identity-v1"),
                 (ReadinessStage::AnalysisFeatures, "features-v1"),
@@ -261,10 +318,10 @@ pub(in crate::sample_sources::readiness::store) fn publish(
             insert_target(&tx, target, now)?;
             refresh_work_metadata(&tx, target)?;
             if target.stage == ReadinessStage::IndexedIdentity {
-                tx.execute("INSERT INTO source_readiness_artifacts(source_id,scope_kind,scope_id,relative_path,stage,artifact_version,source_generation,content_generation,artifact_ref,completed_at)
+                tx.prepare_cached("INSERT INTO source_readiness_artifacts(source_id,scope_kind,scope_id,relative_path,stage,artifact_version,source_generation,content_generation,artifact_ref,completed_at)
                     VALUES (?1,'file',?2,NULL,'indexed_identity',?3,?4,?5,NULL,?6)
-                    ON CONFLICT(source_id,scope_kind,scope_id,stage) DO UPDATE SET relative_path=NULL,artifact_version=excluded.artifact_version,source_generation=excluded.source_generation,content_generation=excluded.content_generation,artifact_ref=NULL,completed_at=excluded.completed_at",
-                    params![source,target.scope_id,target.required_version,generation,target.content_generation,now])?;
+                    ON CONFLICT(source_id,scope_kind,scope_id,stage) DO UPDATE SET relative_path=NULL,artifact_version=excluded.artifact_version,source_generation=excluded.source_generation,content_generation=excluded.content_generation,artifact_ref=NULL,completed_at=excluded.completed_at")?
+                    .execute(params![source,target.scope_id,target.required_version,generation,target.content_generation,now])?;
             }
         }
         observe_page(files);
@@ -292,11 +349,11 @@ pub(in crate::sample_sources::readiness::store) fn publish(
                 WHEN 'indexed_identity' THEN 'audited-identity-v1'
                 WHEN 'analysis_features' THEN 'features-v1'
                 WHEN 'embedding_aspects' THEN 'unconnected-embedding-v1' ELSE '' END
-            OR NOT EXISTS(SELECT 1 FROM wav_files WHERE missing=0 AND {filter}
+            OR NOT EXISTS(SELECT 1 FROM wav_files WHERE {admitted}
                 AND file_identity=target.scope_id AND path=target.relative_path
                 AND content_hash=target.content_generation
                 AND target.eligibility=CASE WHEN target.stage='embedding_aspects'
-                    OR (target.stage='analysis_features' AND lower(substr(path,-4))<>'.wav')
+                    OR (target.stage='analysis_features' AND NOT {FEATURE_FORMAT_SQL})
                     THEN 'unsupported' ELSE 'eligible' END)))"
         ),
         params![source, generation],

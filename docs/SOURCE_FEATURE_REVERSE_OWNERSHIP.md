@@ -8,7 +8,7 @@ Exact duplicate publication validates the descriptor; conflicting descriptors,
 capacity rejection or insertion failure roll back completion and payload changes.
 An exact validated publication can adopt a descriptor-less legacy payload.
 
-The inverse table is capped at 4096 entries by publication admission, with bounded
+The inverse table is capped at 131,072 entries by publication admission, with bounded
 UTF-8 fields. It has no deletion trigger or cascading foreign key: corrupt-payload
 repair from OPT-2101 still proves one exact payload deletion, and a missing payload
 leaves its inverse descriptor as evidence for exact rebuild. Ambiguous or orphan
