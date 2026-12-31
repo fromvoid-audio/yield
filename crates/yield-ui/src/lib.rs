@@ -19,6 +19,7 @@ mod os_entry;
 pub(crate) mod beat_count_input;
 mod browser;
 pub(crate) mod external_clipboard;
+mod icons;
 mod multiline_text_input;
 mod search_input;
 mod theme;
@@ -45,7 +46,7 @@ const MIN_WINDOW_HEIGHT: f32 = 560.0;
 pub fn run(initial_root: Option<PathBuf>) {
     let os_entry = os_entry::OsEntrySignal::new();
     let open_signal = os_entry.clone();
-    let application = Application::new();
+    let application = Application::new().with_assets(icons::Assets);
     // Register before Application::run so launch-time requests are queued while
     // profile and Browser startup work is still pending.
     application.on_open_urls(move |urls| open_signal.receive_open_urls(urls));

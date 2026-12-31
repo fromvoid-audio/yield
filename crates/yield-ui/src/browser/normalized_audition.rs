@@ -13,10 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui::{
-    AnyView, App, Bounds, ClickEvent, Context, Hsla, PathBuilder, Pixels, Render, Window, canvas,
-    div, point, prelude::*, px,
-};
+use gpui::{ClickEvent, Context, Window};
 use reson::{PlaybackRequestId, PlaybackRuntimeSubmitError};
 use yield_media::{
     WavSpanPeakRequest, WaveformDetailRange, WaveformFileRevision, load_wav_span_peak_with_cancel,
@@ -29,8 +26,6 @@ use super::{
 };
 
 const MAX_NORMALIZED_GAIN_RETRIES: u8 = 3;
-const NORMALIZED_AUDITION_ICON_SIZE: f32 = 16.0;
-const NORMALIZED_AUDITION_ICON_STROKE_WIDTH: f32 = 1.35;
 
 /// Convert one raw span peak into the playback gain used by normalized audition.
 ///
@@ -272,139 +267,6 @@ fn normalized_gain_fence_matches(
 
 fn normalized_gain_retry_is_exhausted(attempts: u8) -> bool {
     attempts >= MAX_NORMALIZED_GAIN_RETRIES
-}
-
-fn normalized_audition_icon_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let scale = (width / NORMALIZED_AUDITION_ICON_SIZE)
-        .min(height / NORMALIZED_AUDITION_ICON_SIZE)
-        .max(0.0);
-    let left = f32::from(bounds.origin.x) + (width - NORMALIZED_AUDITION_ICON_SIZE * scale) / 2.0;
-    let top = f32::from(bounds.origin.y) + (height - NORMALIZED_AUDITION_ICON_SIZE * scale) / 2.0;
-    point(px(left + x * scale), px(top + y * scale))
-}
-
-fn normalized_audition_cap_path(
-    bounds: Bounds<Pixels>,
-    x: f32,
-    y: f32,
-    radius: f32,
-) -> PathBuilder {
-    const KAPPA: f32 = 0.552_284_8;
-    let mut path = PathBuilder::fill();
-    path.move_to(normalized_audition_icon_point(bounds, x + radius, y));
-    path.cubic_bezier_to(
-        normalized_audition_icon_point(bounds, x, y + radius),
-        normalized_audition_icon_point(bounds, x + radius, y + KAPPA * radius),
-        normalized_audition_icon_point(bounds, x + KAPPA * radius, y + radius),
-    );
-    path.cubic_bezier_to(
-        normalized_audition_icon_point(bounds, x - radius, y),
-        normalized_audition_icon_point(bounds, x - KAPPA * radius, y + radius),
-        normalized_audition_icon_point(bounds, x - radius, y + KAPPA * radius),
-    );
-    path.cubic_bezier_to(
-        normalized_audition_icon_point(bounds, x, y - radius),
-        normalized_audition_icon_point(bounds, x - radius, y - KAPPA * radius),
-        normalized_audition_icon_point(bounds, x - KAPPA * radius, y - radius),
-    );
-    path.cubic_bezier_to(
-        normalized_audition_icon_point(bounds, x + radius, y),
-        normalized_audition_icon_point(bounds, x + KAPPA * radius, y - radius),
-        normalized_audition_icon_point(bounds, x + radius, y - KAPPA * radius),
-    );
-    path.close();
-    path
-}
-
-/// Render the fixed 16×16 normalized-audition speaker glyph.
-pub(super) fn render_normalized_audition_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-
-            let speaker = {
-                let mut path = PathBuilder::fill();
-                path.move_to(normalized_audition_icon_point(bounds, 2.0, 6.0));
-                path.line_to(normalized_audition_icon_point(bounds, 4.5, 6.0));
-                path.line_to(normalized_audition_icon_point(bounds, 8.0, 3.2));
-                path.line_to(normalized_audition_icon_point(bounds, 8.0, 12.8));
-                path.line_to(normalized_audition_icon_point(bounds, 4.5, 10.0));
-                path.line_to(normalized_audition_icon_point(bounds, 2.0, 10.0));
-                path.close();
-                path
-            };
-            if let Ok(path) = speaker.build() {
-                window.paint_path(path, icon_color);
-            }
-
-            let scale = (width / NORMALIZED_AUDITION_ICON_SIZE)
-                .min(height / NORMALIZED_AUDITION_ICON_SIZE)
-                .max(0.0);
-            let mut waves = PathBuilder::stroke(px(NORMALIZED_AUDITION_ICON_STROKE_WIDTH * scale));
-            waves.move_to(normalized_audition_icon_point(bounds, 10.0, 5.3));
-            waves.cubic_bezier_to(
-                normalized_audition_icon_point(bounds, 11.4, 8.0),
-                normalized_audition_icon_point(bounds, 10.9, 6.0),
-                normalized_audition_icon_point(bounds, 11.4, 6.9),
-            );
-            waves.cubic_bezier_to(
-                normalized_audition_icon_point(bounds, 10.0, 10.7),
-                normalized_audition_icon_point(bounds, 11.4, 9.1),
-                normalized_audition_icon_point(bounds, 10.9, 10.7),
-            );
-            waves.move_to(normalized_audition_icon_point(bounds, 11.8, 3.6));
-            waves.cubic_bezier_to(
-                normalized_audition_icon_point(bounds, 14.0, 8.0),
-                normalized_audition_icon_point(bounds, 13.2, 4.7),
-                normalized_audition_icon_point(bounds, 14.0, 6.2),
-            );
-            waves.cubic_bezier_to(
-                normalized_audition_icon_point(bounds, 11.8, 12.4),
-                normalized_audition_icon_point(bounds, 14.0, 9.8),
-                normalized_audition_icon_point(bounds, 13.2, 11.3),
-            );
-            if let Ok(path) = waves.build() {
-                window.paint_path(path, icon_color);
-            }
-
-            let radius = NORMALIZED_AUDITION_ICON_STROKE_WIDTH / 2.0;
-            for (x, y) in [(10.0, 5.3), (10.0, 10.7), (11.8, 3.6), (11.8, 12.4)] {
-                if let Ok(path) = normalized_audition_cap_path(bounds, x, y, radius).build() {
-                    window.paint_path(path, icon_color);
-                }
-            }
-        },
-    )
-    .w(px(NORMALIZED_AUDITION_ICON_SIZE))
-    .h(px(NORMALIZED_AUDITION_ICON_SIZE))
-}
-
-struct NormalizedAuditionTooltip;
-
-impl Render for NormalizedAuditionTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child("Toggle normalized audition")
-    }
-}
-
-pub(super) fn normalized_audition_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| NormalizedAuditionTooltip).into()
 }
 
 /// Browser-owned state for one normalized audition task and one cached result.

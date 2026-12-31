@@ -12,19 +12,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui::{
-    AnyView, App, Bounds, ClickEvent, Context, Hsla, PathBuilder, Pixels, Render, Window, canvas,
-    div, point, prelude::*, px,
-};
+use gpui::{ClickEvent, Context, Window};
 use yield_media::{
     WavZeroCrossingSnapRequest, WaveformDetailContext, snap_wav_range_to_zero_crossings_with_cancel,
 };
 
 use super::Browser;
 use super::waveform::{WaveformPlayRegion, WaveformRegionDrag, WaveformSelectionKind};
-
-const ZERO_CROSSING_ICON_SIZE: f32 = 16.0;
-const ZERO_CROSSING_ICON_STROKE_WIDTH: f32 = 1.25;
 
 /// One exact waveform selection intent sent to the zero-crossing worker.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,77 +340,6 @@ impl ZeroCrossingState {
             None => None,
         }
     }
-}
-
-fn icon_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let scale = (width / ZERO_CROSSING_ICON_SIZE)
-        .min(height / ZERO_CROSSING_ICON_SIZE)
-        .max(0.0);
-    let left = f32::from(bounds.origin.x) + (width - ZERO_CROSSING_ICON_SIZE * scale) / 2.0;
-    let top = f32::from(bounds.origin.y) + (height - ZERO_CROSSING_ICON_SIZE * scale) / 2.0;
-    point(px(left + x * scale), px(top + y * scale))
-}
-
-/// Render the fixed 16×16 zero-crossing waveform glyph used by the toolbar.
-pub(super) fn render_icon(icon_color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (),
-        move |bounds, _, window, _| {
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return;
-            }
-            let mut axis = PathBuilder::stroke(px(ZERO_CROSSING_ICON_STROKE_WIDTH));
-            axis.move_to(icon_point(bounds, 1.0, 8.0));
-            axis.line_to(icon_point(bounds, 15.0, 8.0));
-            if let Ok(path) = axis.build() {
-                window.paint_path(path, icon_color.opacity(0.65));
-            }
-            let mut wave = PathBuilder::stroke(px(ZERO_CROSSING_ICON_STROKE_WIDTH));
-            wave.move_to(icon_point(bounds, 1.0, 8.0));
-            wave.cubic_bezier_to(
-                icon_point(bounds, 3.0, 2.0),
-                icon_point(bounds, 5.0, 2.0),
-                icon_point(bounds, 7.0, 8.0),
-            );
-            wave.cubic_bezier_to(
-                icon_point(bounds, 9.0, 14.0),
-                icon_point(bounds, 11.0, 14.0),
-                icon_point(bounds, 13.0, 8.0),
-            );
-            wave.line_to(icon_point(bounds, 15.0, 8.0));
-            if let Ok(path) = wave.build() {
-                window.paint_path(path, icon_color);
-            }
-        },
-    )
-    .w(px(ZERO_CROSSING_ICON_SIZE))
-    .h(px(ZERO_CROSSING_ICON_SIZE))
-}
-
-struct ZeroCrossingTooltip;
-
-impl Render for ZeroCrossingTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(crate::theme::color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(crate::theme::color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(crate::theme::color(theme.colors.text_primary))
-            .child("Snap selection edges to nearby zero crossings.")
-    }
-}
-
-/// Build the zero-crossing tooltip for the compact toolbar control.
-pub(super) fn tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| ZeroCrossingTooltip).into()
 }
 
 fn intent_for_raw_with_edit_resize_effects(

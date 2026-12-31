@@ -19,7 +19,7 @@ impl BpmSnapEntry {
     pub(super) fn new(cx: &mut Context<Browser>) -> Self {
         Self {
             input: cx.new(|cx| {
-                SearchInput::new_with_options(cx, SearchInputOptions::playmark_grid_tempo())
+                SearchInput::new_with_options(cx, SearchInputOptions::toolbar_grid_tempo())
             }),
             tempo: None,
             persistence: bpm_snap_persistence::GridTempoPersistence::default(),

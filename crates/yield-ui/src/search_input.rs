@@ -180,6 +180,14 @@ impl SearchInputOptions {
         }
     }
 
+    /// Options for the toolbar's playmark-grid tempo, sized like its neighboring controls.
+    pub(crate) const fn toolbar_grid_tempo() -> Self {
+        Self {
+            compact_height: None,
+            ..Self::playmark_grid_tempo()
+        }
+    }
+
     /// Options for one inline collection display-name editor.
     pub(crate) const fn collection_name() -> Self {
         Self {

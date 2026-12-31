@@ -6,8 +6,7 @@
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollWheelEvent,
-    StatefulInteractiveElement, Window, WindowControlArea, canvas, div, font, point, prelude::*,
-    px, uniform_list,
+    StatefulInteractiveElement, Window, canvas, div, font, point, prelude::*, px, uniform_list,
 };
 use std::sync::{
     OnceLock,
@@ -26,20 +25,17 @@ use super::curation;
 use super::display_labels;
 use super::feedback_issue;
 use super::file_drag;
-use super::metronome;
 use super::motion;
-use super::normalized_audition;
 use super::panel_resize::{ResizeDrag, bounded_size};
-use super::random_audition;
 use super::sample_list_scrollbar;
 use super::shortcut_help;
 use super::similar_sections;
 use super::tag_filter;
-use super::volume;
+use super::toolbar;
 use super::waveform;
 use super::zero_crossing;
 
-fn trace_toolbar_drag_strip(position: Point<Pixels>) {
+pub(super) fn trace_toolbar_drag_strip(position: Point<Pixels>) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     static LINES: AtomicUsize = AtomicUsize::new(0);
     if !*ENABLED.get_or_init(|| {
@@ -55,25 +51,6 @@ fn trace_toolbar_drag_strip(position: Point<Pixels>) {
 }
 
 struct RandomNavigationTooltip;
-
-struct FocusLoadedTooltip;
-
-impl Render for FocusLoadedTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(color(theme.colors.surface_raised))
-            .text_size(px(theme.typography.small_size))
-            .text_color(color(theme.colors.text_primary))
-            .child("Focus the loaded sample in the browser")
-    }
-}
-
-fn focus_loaded_tooltip(_: &mut Window, cx: &mut gpui::App) -> gpui::AnyView {
-    cx.new(|_| FocusLoadedTooltip).into()
-}
 
 impl Render for RandomNavigationTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -134,7 +111,6 @@ const MAX_WAVEFORM_HEIGHT: f32 = 512.0;
 const MIN_MAIN_PANE_WIDTH: f32 = 240.0;
 const MIN_LIST_ROWS: f32 = 4.0;
 const PANE_RESIZE_RAIL: f32 = 6.0;
-const WIDE_TOOLBAR_WIDTH: f32 = 1_440.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PaneAxis {
@@ -191,52 +167,6 @@ pub(super) fn collections_height(preferred: Option<f32>, window_height: f32, the
         minimum,
         maximum,
     )
-}
-
-fn browser_toolbar_gap(window_width: f32, theme: &Theme) -> f32 {
-    if window_width < 1_120.0 {
-        theme.spacing.control_gap.min(4.0)
-    } else {
-        theme.spacing.control_gap
-    }
-}
-
-fn browser_toolbar_row_count(window_width: f32, enlarged: bool, has_waveform: bool) -> u8 {
-    if enlarged {
-        if has_waveform && window_width < crate::WINDOW_WIDTH {
-            3
-        } else {
-            2
-        }
-    } else if (has_waveform && window_width < WIDE_TOOLBAR_WIDTH)
-        || window_width < crate::WINDOW_WIDTH
-    {
-        2
-    } else {
-        1
-    }
-}
-
-fn browser_toolbar_height(
-    window_width: f32,
-    theme: &Theme,
-    enlarged: bool,
-    has_waveform: bool,
-) -> f32 {
-    let rows = browser_toolbar_row_count(window_width, enlarged, has_waveform);
-    if rows == 1 {
-        return theme.spacing.toolbar_height;
-    }
-    let rows = f32::from(rows);
-    let edge_space = if enlarged {
-        theme.spacing.panel_padding * 2.0
-    } else {
-        theme.spacing.border_width * 2.0
-    };
-    (theme.spacing.control_height * rows
-        + browser_toolbar_gap(window_width, theme) * (rows - 1.0)
-        + edge_space)
-        .max(theme.spacing.toolbar_height)
 }
 
 fn waveform_height(
@@ -635,7 +565,7 @@ impl Browser {
                         self.preferred_waveform_height,
                         f32::from(window.bounds().size.height),
                         theme,
-                        browser_toolbar_height(
+                        toolbar::height(
                             f32::from(window.bounds().size.width),
                             theme,
                             enlarged,
@@ -719,7 +649,7 @@ impl Browser {
                     Some(requested),
                     f32::from(window.bounds().size.height),
                     theme,
-                    browser_toolbar_height(
+                    toolbar::height(
                         f32::from(window.bounds().size.width),
                         theme,
                         enlarged,
@@ -1533,7 +1463,7 @@ impl Render for Browser {
             self.preferred_waveform_height,
             f32::from(window.bounds().size.height),
             &theme,
-            browser_toolbar_height(
+            toolbar::height(
                 f32::from(window.bounds().size.width),
                 &theme,
                 enlarged_text,
@@ -1546,11 +1476,6 @@ impl Render for Browser {
         let jobs_status = jobs.status_label();
         let jobs_running = jobs.active_count() > 0;
         let playback_cursor_ratio = self.playback_cursor_ratio(theme.motion.enabled);
-        let root_label = self
-            .root
-            .as_ref()
-            .map(|root| root.display().to_string())
-            .unwrap_or_else(|| "No source folder".to_string());
         let source_error = self
             .active_source
             .and_then(|index| self.source_sessions.get(index))
@@ -1603,69 +1528,13 @@ impl Render for Browser {
                 .map(|column| column.width)
                 .sum::<f32>();
         let row_columns = resolved_columns.clone();
-        let toolbar_hover = theme.interaction.hover_fill;
-        let toolbar_pressed = theme.interaction.pressed_fill;
-        let toolbar_gap = browser_toolbar_gap(f32::from(window.bounds().size.width), &theme);
-        let toolbar_height = browser_toolbar_height(
+        let toolbar_height = toolbar::height(
             f32::from(window.bounds().size.width),
             &theme,
             enlarged_text,
             self.waveform.is_some(),
         );
-        let wrap_toolbar = browser_toolbar_row_count(
-            f32::from(window.bounds().size.width),
-            enlarged_text,
-            self.waveform.is_some(),
-        ) > 1;
         let status_bar_height = theme.spacing.status_height;
-        let loop_enabled = self.loop_toolbar_enabled();
-        let loop_label = self.loop_toolbar_label();
-        let bpm_snap_enabled = self.bpm_snap_enabled;
-        let bpm_snap_color = color(if bpm_snap_enabled {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let zero_crossing_enabled = self.zero_crossing.enabled();
-        let zero_crossing_color = color(if zero_crossing_enabled {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let beat_guides_enabled = self.beat_guides_enabled;
-        let beat_guides_color = color(if beat_guides_enabled {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let transient_markers_color = color(if self.transient_markers.enabled() {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let random_color = color(if self.random_audition_sticky {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let metronome_enabled = self.metronome_toolbar_enabled();
-        let metronome_pending = self.metronome_toolbar_pending();
-        let metronome_color = color(if metronome_pending {
-            theme.colors.warning
-        } else if metronome_enabled {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
-        let normalized_audition_enabled = self.normalized_audition.enabled();
-        let normalized_audition_preparing = self.normalized_audition_is_preparing();
-        let normalized_audition_color = color(if normalized_audition_preparing {
-            theme.colors.warning
-        } else if normalized_audition_enabled {
-            theme.colors.accent
-        } else {
-            theme.colors.text_muted
-        });
         if self.view_model.rows().is_empty()
             && let Some(context) = self.catalog_metadata.context()
         {
@@ -1991,6 +1860,9 @@ impl Render for Browser {
             .text_size(px(theme.typography.body_size))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .capture_key_up(cx.listener(|view, event, window, _| {
+                view.release_playback_space(event, window);
+            }))
             .on_key_up(cx.listener(|view, event, _, _| view.release_playmark_slide(event)))
             .on_action(cx.listener(Self::open_unsupported_action))
             .on_action(cx.listener(Self::close_unsupported_action))
@@ -2071,637 +1943,7 @@ impl Render for Browser {
                     view.finish_file_drag_pointer(event, window, cx);
                 }),
             )
-            .child(
-                div()
-                    .debug_selector(|| "main-toolbar".into())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(toolbar_height))
-                    .when(wrap_toolbar, |element| {
-                        element.flex_wrap().content_start()
-                    })
-                    .gap(px(toolbar_gap))
-                    .px(px(theme.spacing.panel_padding))
-                    .bg(color(theme.colors.surface_raised))
-                    .border_b(px(theme.spacing.border_width))
-                    .border_color(color(theme.colors.border))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px((theme.spacing.toolbar_leading_inset
-                                - theme.spacing.panel_padding)
-                                .max(0.0)))
-                            .h_full()
-                            .when(wrap_toolbar, |element| {
-                                element.h(px(theme.spacing.control_height))
-                            })
-                            .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(MouseButton::Left, |event, window, _cx| {
-                                trace_toolbar_drag_strip(event.position);
-                                window.start_window_move();
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("play-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-play"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("transport-play"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(theme.spacing.control_height))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .on_click(cx.listener(Self::toggle_playback_from_toolbar))
-                            .text_size(px(theme.typography.title_size))
-                            .text_color(color(theme.colors.accent))
-                            .child("▶"),
-                    )
-                    .child(
-                        div()
-                            .id("stop-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-stop"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("transport-stop"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(theme.spacing.control_height))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .on_click(cx.listener(Self::stop_playback_from_toolbar))
-                            .text_size(px(theme.typography.title_size))
-                            .text_color(color(theme.colors.danger))
-                            .child("■"),
-                    )
-                    .child(
-                        div()
-                            .id("loop-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-loop"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("transport-loop"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(theme.spacing.control_height))
-                            .px(px(theme.spacing.control_gap))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .on_click(cx.listener(Self::toggle_loop_from_toolbar))
-                            .text_size(px(theme.typography.small_size))
-                            .text_color(color(if loop_enabled {
-                                theme.colors.accent
-                            } else {
-                                theme.colors.text_muted
-                            }))
-                            .child(loop_label),
-                    )
-                    .child(
-                        div()
-                            .id("focus-loaded-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-focus-loaded"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(
-                                self.ax_marker("transport-focus-loaded"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(focus_loaded_tooltip)
-                            })
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.focus_loaded_sample_in_browser(window, cx)
-                            }))
-                            .text_size(px(theme.typography.small_size))
-                            .text_color(color(theme.colors.text_muted))
-                            .child("◎"),
-                    )
-                    .child(
-                        div()
-                            .id("similar-sections-toolbar")
-                            .relative()
-                            .when_some(
-                                self.ax_focus("transport-similar-sections"),
-                                |element, focus| element.track_focus(&focus),
-                            )
-                            .when_some(
-                                self.ax_marker("transport-similar-sections"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(similar_sections::tooltip)
-                            })
-                            .on_click(
-                                cx.listener(|view, _, _, cx| similar_sections::toggle(view, cx)),
-                            )
-                            .child(similar_sections::render_icon(color(
-                                if self.similar_sections.pending() {
-                                    theme.colors.warning
-                                } else if self.similar_sections.enabled() {
-                                    theme.colors.accent
-                                } else {
-                                    theme.colors.text_muted
-                                },
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .id("bpm-snap-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-bpm-snap"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("transport-bpm-snap"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(waveform::bpm_snap_tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_bpm_snap_from_toolbar))
-                            .child(waveform::render_bpm_snap_icon(bpm_snap_color)),
-                    )
-                    .when(self.waveform.is_some(), |toolbar| {
-                        toolbar.child(
-                            div()
-                                .id("bpm-snap-tempo-toolbar")
-                                .debug_selector(|| "bpm-snap-tempo-toolbar".into())
-                                .flex_none()
-                                .w(px(if enlarged_text { 110.0 } else { 66.0 }))
-                                .child(self.bpm_snap_entry.input.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("zero-crossing-toolbar")
-                            .relative()
-                            .when_some(
-                                self.ax_focus("transport-zero-crossing"),
-                                |element, focus| element.track_focus(&focus),
-                            )
-                            .when_some(
-                                self.ax_marker("transport-zero-crossing"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(zero_crossing::tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_zero_crossing_from_toolbar))
-                            .child(zero_crossing::render_icon(zero_crossing_color)),
-                    )
-                    .child(
-                        div()
-                            .id("beat-guides-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-beat-guides"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(
-                                self.ax_marker("transport-beat-guides"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(waveform::beat_guides_tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_beat_guides_from_toolbar))
-                            .child(waveform::render_beat_guides_icon(beat_guides_color)),
-                    )
-                    .child(
-                        div()
-                            .id("transient-markers-toolbar")
-                            .relative()
-                            .when_some(
-                                self.ax_focus("transport-transient-markers"),
-                                |element, focus| element.track_focus(&focus),
-                            )
-                            .when_some(
-                                self.ax_marker("transport-transient-markers"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .on_click(cx.listener(Self::toggle_transient_markers_from_toolbar))
-                            .text_size(px(theme.typography.small_size))
-                            .text_color(transient_markers_color)
-                            .child("I"),
-                    )
-                    .when(self.waveform.is_some(), |toolbar| {
-                        toolbar.child(
-                            div()
-                                .id("transient-sensitivity-toolbar")
-                                .debug_selector(|| "transient-sensitivity-toolbar".into())
-                                .relative()
-                                .when_some(
-                                    self.ax_focus("transport-transient-sensitivity"),
-                                    |element, focus| element.track_focus(&focus),
-                                )
-                                .when_some(
-                                    self.ax_marker("transport-transient-sensitivity"),
-                                    |element, marker| element.child(marker),
-                                )
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(32.0))
-                                .h(px(theme.spacing.control_height))
-                                .cursor_pointer()
-                                .bg(color(theme.colors.surface_overlay))
-                                .border(px(theme.spacing.border_width))
-                                .border_color(color(theme.colors.border_emphasis))
-                                .hover(move |style| style.bg(color(toolbar_hover)))
-                                .active(move |style| style.bg(color(toolbar_pressed)))
-                                .when(self.hover_help_visible(), |control| {
-                                    control.tooltip(super::transient_markers::sensitivity_tooltip)
-                                })
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    super::transient_markers::cycle_sensitivity(view, cx);
-                                }))
-                                .text_size(px(theme.typography.small_size))
-                                .child(self.transient_markers.sensitivity_short_label()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("bpm-beat-count-toolbar")
-                            .relative()
-                            .when_some(self.ax_marker("transport-beat-count"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .h(px(theme.spacing.control_height))
-                            .w(px(34.0))
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(waveform::beat_count_tooltip)
-                            })
-                            .child(self.beat_count_input.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("metronome-toolbar")
-                            .relative()
-                            .when_some(self.ax_focus("transport-metronome"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("transport-metronome"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(metronome::tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_metronome_from_toolbar))
-                            .child(metronome::render_icon(metronome_color)),
-                    )
-                    .child(
-                        div()
-                            .id("random-audition-toolbar")
-                            .relative()
-                            .when_some(
-                                self.ax_focus("transport-random-audition"),
-                                |element, focus| element.track_focus(&focus),
-                            )
-                            .when_some(
-                                self.ax_marker("transport-random-audition"),
-                                |element, marker| element.child(marker),
-                            )
-                            .debug_selector(|| String::from("random-audition-toolbar"))
-                            .flex_none()
-                            .flex()
-                            .opacity(if self.random_audition_available() {
-                                1.0
-                            } else {
-                                0.45
-                            })
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(random_audition::tooltip)
-                            })
-                            .on_click(cx.listener(Self::random_audition_from_toolbar))
-                            .child(random_audition::render_icon(random_color)),
-                    )
-                    .child(
-                        super::filter_family::render(
-                            self,
-                            &theme,
-                            yield_core::BrowserFilterFamily::Name,
-                            cx,
-                        )
-                        .h(px(theme.spacing.control_height)),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(80.0))
-                            .w(px(220.0))
-                            .debug_selector(|| "browser-search-toolbar".into())
-                            .relative()
-                            .overflow_hidden()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(Self::invalidate_file_handoff_from_search_mouse),
-                            )
-                            .child(self.search_input.clone())
-                            .when_some(self.ax_marker("browser-search"), |element, marker| {
-                                element.child(marker)
-                            }),
-                    )
-                    .child(div().id("open-unsupported-entries").debug_selector(|| "open-unsupported-entries".into())
-                        .cursor_pointer().child("Unsupported files")
-                        .on_click(cx.listener(Self::open_unsupported_from_toolbar)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .debug_selector(|| "source-root-label".into())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(theme.typography.small_size))
-                            .text_color(color(theme.colors.text_muted))
-                            .child(root_label),
-                    )
-                    .child(volume::render_slider(self, theme.clone(), cx))
-                    .child(
-                        div()
-                            .id("normalized-audition-toolbar")
-                            .relative()
-                            .when_some(
-                                self.ax_focus("transport-normalized-audition"),
-                                |element, focus| element.track_focus(&focus),
-                            )
-                            .when_some(
-                                self.ax_marker("transport-normalized-audition"),
-                                |element, marker| element.child(marker),
-                            )
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(normalized_audition::normalized_audition_tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_normalized_audition_from_toolbar))
-                            .child(normalized_audition::render_normalized_audition_icon(
-                                normalized_audition_color,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("audio-output-settings-toolbar")
-                            .debug_selector(|| "audio-output-settings-toolbar".into())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .h(px(theme.spacing.control_height))
-                            .px(px(theme.spacing.control_gap))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .text_size(px(theme.typography.small_size))
-                            .text_color(color(if self.audio_output_error.is_some() {
-                                theme.colors.danger
-                            } else if self
-                                .audio_output_resolved
-                                .as_ref()
-                                .is_some_and(|output| output.used_fallback)
-                            {
-                                theme.colors.warning
-                            } else {
-                                theme.colors.text_muted
-                            }))
-                            .on_click(cx.listener(Self::toggle_audio_output_settings))
-                            .child(self.audio_output_toolbar_label()),
-                    )
-                    .child(
-                        div()
-                            .id("reveal-toolbar")
-                            .debug_selector(|| "reveal-toolbar".into())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .h(px(theme.spacing.control_height))
-                            .px(px(theme.spacing.control_gap))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .text_size(px(theme.typography.small_size))
-                            .on_click(cx.listener(Self::reveal_focused_file))
-                            .child("Reveal"),
-                    )
-                    .child(
-                        div()
-                            .id("choose-folder-toolbar")
-                            .debug_selector(|| "choose-folder-toolbar".into())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .h(px(theme.spacing.control_height))
-                            .px(px(theme.spacing.control_gap))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .text_size(px(theme.typography.small_size))
-                            .on_click(cx.listener(Self::choose_folder))
-                            .child("+"),
-                    )
-                    .child(
-                        div()
-                            .id("theme-settings")
-                            .relative()
-                            .when_some(self.ax_focus("settings-open"), |element, focus| {
-                                element.track_focus(&focus)
-                            })
-                            .when_some(self.ax_marker("settings-open"), |element, marker| {
-                                element.child(marker)
-                            })
-                            .debug_selector(|| String::from("theme-settings"))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .h(px(theme.spacing.control_height))
-                            .px(px(theme.spacing.control_gap))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .focus({
-                                let focus_color = color(theme.interaction.focus_outline);
-                                let focus_width = theme.interaction.focus_outline_width;
-                                move |style| style.border(px(focus_width)).border_color(focus_color)
-                            })
-                            .text_size(px(theme.typography.small_size))
-                            // Keep the input focused until the click handler records it for
-                            // General Settings' Escape restoration. Without this, GPUI's
-                            // focus-tracked Browser root claims focus for the pointer press.
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(cx.listener(Self::toggle_theme_settings))
-                            .child("⚙"),
-                    )
-                    .child(
-                        div()
-                            .id("shortcut-help-toolbar")
-                            .debug_selector(|| "shortcut-help-toolbar".into())
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0))
-                            .h(px(theme.spacing.control_height))
-                            .cursor_pointer()
-                            .bg(color(theme.colors.surface_overlay))
-                            .border(px(theme.spacing.border_width))
-                            .border_color(color(theme.colors.border_emphasis))
-                            .hover(move |style| style.bg(color(toolbar_hover)))
-                            .active(move |style| style.bg(color(toolbar_pressed)))
-                            .when(self.hover_help_visible(), |control| {
-                                control.tooltip(shortcut_help::shortcut_help_tooltip)
-                            })
-                            .on_click(cx.listener(Self::toggle_shortcut_help_from_toolbar))
-                            .text_size(px(theme.typography.title_size))
-                            .text_color(color(theme.colors.text_muted))
-                            .child("?"),
-                    ),
-            )
+            .child(self.render_toolbar(&theme, enlarged_text, window, cx))
             .when(self.theme_settings_open, |element| {
                 element.child(
                     div()
@@ -4668,7 +3910,6 @@ mod tests {
             "bpm-snap-tempo-toolbar",
             "browser-search-toolbar",
             "browser-name-filter-toggle",
-            "source-root-label",
             "audio-output-settings-toolbar",
             "reveal-toolbar",
             "choose-folder-toolbar",
@@ -5474,7 +4715,7 @@ mod tests {
                 Some(94.0),
                 560.0,
                 &enlarged,
-                browser_toolbar_height(960.0, &enlarged, true, false),
+                toolbar::height(960.0, &enlarged, true, false),
                 true,
             ) >= minimum
         );
@@ -5483,7 +4724,7 @@ mod tests {
     #[test]
     fn compact_waveform_default_releases_space_and_preserves_an_explicit_size() {
         let theme = Theme::default();
-        let compact_toolbar = browser_toolbar_height(960.0, &theme, false, true);
+        let compact_toolbar = toolbar::height(960.0, &theme, false, true);
         let compact = waveform_height(
             None,
             crate::MIN_WINDOW_HEIGHT,

@@ -144,6 +144,7 @@ mod tag_library;
 mod tag_pager;
 mod tags;
 mod tempo_audition;
+mod toolbar;
 mod transient_markers;
 mod transport;
 mod unsupported_entries;
@@ -344,6 +345,9 @@ struct SourceReorderDrag {
 pub(crate) struct Browser {
     #[cfg(target_os = "macos")]
     accessibility: Option<accessibility::BrowserAccessibility>,
+    /// Stands in for native accessibility focus, which needs a real window.
+    #[cfg(all(test, target_os = "macos"))]
+    test_control_focus: Option<(&'static str, FocusHandle)>,
     focus_handle: FocusHandle,
     waveform_focus_handle: FocusHandle,
     volume_focus_handle: FocusHandle,
@@ -357,6 +361,8 @@ pub(crate) struct Browser {
     _collection_rename_subscription: gpui::Subscription,
     collection_rename_editor: Option<collection_rename::CollectionRenameEditor>,
     suppress_collection_keyboard_click: Option<usize>,
+    /// A Space press went to playback, so its release must not click the focused control.
+    playback_space_pressed: bool,
     beat_count_input: gpui::Entity<BeatCountInput>,
     _beat_count_subscription: gpui::Subscription,
     tag_input: gpui::Entity<SearchInput>,
@@ -726,6 +732,8 @@ impl Browser {
         let mut browser = Self {
             #[cfg(target_os = "macos")]
             accessibility: None,
+            #[cfg(all(test, target_os = "macos"))]
+            test_control_focus: None,
             focus_handle: cx.focus_handle(),
             waveform_focus_handle: cx.focus_handle(),
             volume_focus_handle: cx.focus_handle(),
@@ -739,6 +747,7 @@ impl Browser {
             _collection_rename_subscription: collection_rename_subscription,
             collection_rename_editor: None,
             suppress_collection_keyboard_click: None,
+            playback_space_pressed: false,
             beat_count_input,
             _beat_count_subscription: beat_count_subscription,
             tag_input,
@@ -2900,6 +2909,13 @@ impl Browser {
         cx.notify();
     }
 
+    /// Stop GPUI from clicking the focused control when a playback Space press is released.
+    fn release_playback_space(&mut self, event: &KeyUpEvent, window: &mut Window) {
+        if event.keystroke.key == "space" && std::mem::take(&mut self.playback_space_pressed) {
+            window.prevent_default();
+        }
+    }
+
     fn release_playmark_slide(&mut self, event: &KeyUpEvent) {
         let released = waveform::waveform_region_navigation_key(
             &event.keystroke.key,
@@ -2920,6 +2936,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
+        if key == "space" && !event.is_held {
+            self.playback_space_pressed = false;
+        }
         let waveform_has_keys = self.waveform_focus_handle.is_focused(window)
             && !self.theme_settings_open
             && !self.audio_settings_open
@@ -3320,8 +3339,12 @@ impl Browser {
             self.copy_selected_files(cx);
             return;
         }
-        if event.is_held && key == "space" {
-            return;
+        if key == "space" {
+            // Space belongs to playback from here on.
+            self.playback_space_pressed = true;
+            if event.is_held {
+                return;
+            }
         }
         if let Some(action) = direct_random_shortcut(
             key,

@@ -4,8 +4,8 @@
 //! The bounded Browser shortcut-help modal.
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, FocusHandle, MouseDownEvent, Pixels, Render, ScrollHandle,
-    Size, Window, div, point, prelude::*, px,
+    ClickEvent, Context, FocusHandle, MouseDownEvent, Pixels, ScrollHandle, Size, Window, div,
+    point, prelude::*, px,
 };
 use yield_design::Theme;
 
@@ -203,28 +203,6 @@ impl Browser {
         }
         cx.notify();
     }
-}
-
-struct ShortcutHelpTooltip;
-
-impl Render for ShortcutHelpTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = crate::theme::active(cx);
-        div()
-            .px(px(theme.spacing.control_gap))
-            .py(px(theme.spacing.control_gap))
-            .bg(color(theme.colors.surface_raised))
-            .border(px(theme.spacing.border_width))
-            .border_color(color(theme.colors.border_emphasis))
-            .text_size(px(theme.typography.small_size))
-            .text_color(color(theme.colors.text_primary))
-            .child("Show shortcuts and issue reporting (Cmd/Ctrl-/)")
-    }
-}
-
-/// Build the toolbar tooltip for the shortcut-help control.
-pub(super) fn shortcut_help_tooltip(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| ShortcutHelpTooltip).into()
 }
 
 #[derive(Clone, Copy)]
