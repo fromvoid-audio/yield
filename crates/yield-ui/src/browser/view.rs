@@ -565,12 +565,7 @@ impl Browser {
                         self.preferred_waveform_height,
                         f32::from(window.bounds().size.height),
                         theme,
-                        toolbar::height(
-                            f32::from(window.bounds().size.width),
-                            theme,
-                            enlarged,
-                            self.waveform.is_some(),
-                        ),
+                        toolbar::height(f32::from(window.bounds().size.width), theme, enlarged),
                         enlarged,
                     ),
                     self.preferred_waveform_height,
@@ -649,12 +644,7 @@ impl Browser {
                     Some(requested),
                     f32::from(window.bounds().size.height),
                     theme,
-                    toolbar::height(
-                        f32::from(window.bounds().size.width),
-                        theme,
-                        enlarged,
-                        self.waveform.is_some(),
-                    ),
+                    toolbar::height(f32::from(window.bounds().size.width), theme, enlarged),
                     enlarged,
                 ));
             }
@@ -1463,12 +1453,7 @@ impl Render for Browser {
             self.preferred_waveform_height,
             f32::from(window.bounds().size.height),
             &theme,
-            toolbar::height(
-                f32::from(window.bounds().size.width),
-                &theme,
-                enlarged_text,
-                self.waveform.is_some(),
-            ),
+            toolbar::height(f32::from(window.bounds().size.width), &theme, enlarged_text),
             enlarged_text,
         );
         let motion_frame = self.motion_frame(theme.motion, window);
@@ -1528,12 +1513,8 @@ impl Render for Browser {
                 .map(|column| column.width)
                 .sum::<f32>();
         let row_columns = resolved_columns.clone();
-        let toolbar_height = toolbar::height(
-            f32::from(window.bounds().size.width),
-            &theme,
-            enlarged_text,
-            self.waveform.is_some(),
-        );
+        let toolbar_height =
+            toolbar::height(f32::from(window.bounds().size.width), &theme, enlarged_text);
         let status_bar_height = theme.spacing.status_height;
         if self.view_model.rows().is_empty()
             && let Some(context) = self.catalog_metadata.context()
@@ -4715,7 +4696,7 @@ mod tests {
                 Some(94.0),
                 560.0,
                 &enlarged,
-                toolbar::height(960.0, &enlarged, true, false),
+                toolbar::height(960.0, &enlarged, true),
                 true,
             ) >= minimum
         );
@@ -4724,7 +4705,7 @@ mod tests {
     #[test]
     fn compact_waveform_default_releases_space_and_preserves_an_explicit_size() {
         let theme = Theme::default();
-        let compact_toolbar = toolbar::height(960.0, &theme, false, true);
+        let compact_toolbar = toolbar::height(960.0, &theme, false);
         let compact = waveform_height(
             None,
             crate::MIN_WINDOW_HEIGHT,

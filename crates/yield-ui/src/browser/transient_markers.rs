@@ -113,15 +113,12 @@ pub(super) fn toggle(browser: &mut Browser, cx: &mut Context<Browser>) {
 }
 
 pub(super) fn cycle_sensitivity(browser: &mut Browser, cx: &mut Context<Browser>) {
-    if browser.waveform.is_none() {
-        return;
-    }
     browser.transient_markers.sensitivity = match browser.transient_markers.sensitivity {
         TransientPreset::Low => TransientPreset::Normal,
         TransientPreset::Normal => TransientPreset::High,
         TransientPreset::High => TransientPreset::Low,
     };
-    if browser.transient_markers.enabled {
+    if browser.transient_markers.enabled && browser.waveform.is_some() {
         schedule(browser, cx);
     } else {
         browser.playback_status = format!(
