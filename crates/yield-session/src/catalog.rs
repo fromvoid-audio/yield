@@ -29,14 +29,14 @@ pub use yield_catalog::{
     SOURCE_DISPLAY_LABEL_MAX_PATH_BYTES, SOURCE_DISPLAY_LABEL_MAX_PATHS,
     SOURCE_INDEX_PAGE_MAX_ENTRIES, SOURCE_TAG_PAGE_MAX_PAGE_SIZE, SOURCE_TAG_PAGE_MAX_PATH_BYTES,
     SOURCE_TAG_PAGE_MAX_PATHS, SOURCE_TAG_PAGE_MAX_PREFIX_BYTES, SOURCE_TAG_PAGE_MAX_TAG_IDS,
-    SimilarityAspect, SimilarityCancellation, SimilarityCandidateOutcome,
-    SimilarityDispatchFailure, SourceCollectionHistorySelection, SourceCurationCommitReceipt,
-    SourceCurationOperationFailure, SourceCurationOperationFence, SourceCurationOperationOutcome,
-    SourceCurationTagFacts, SourceCurationUpdate, SourceDisplayLabelEntry,
-    SourceHarvestFactsRequest, SourceHarvestFilterRequest, SourceIndexInspectionError,
-    SourceSimilarityRequest, SourceSimilarityResult, SourceSimilarityRow,
-    SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage, SourceTagPageCursor,
-    SourceTagPageEntry, VerifiedSourceRoot, resolve_source_root,
+    SamplePreparation, SamplePreparationUpdate, SimilarityAspect, SimilarityCancellation,
+    SimilarityCandidateOutcome, SimilarityDispatchFailure, SourceCollectionHistorySelection,
+    SourceCurationCommitReceipt, SourceCurationOperationFailure, SourceCurationOperationFence,
+    SourceCurationOperationOutcome, SourceCurationTagFacts, SourceCurationUpdate,
+    SourceDisplayLabelEntry, SourceHarvestFactsRequest, SourceHarvestFilterRequest,
+    SourceIndexInspectionError, SourceSimilarityRequest, SourceSimilarityResult,
+    SourceSimilarityRow, SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage,
+    SourceTagPageCursor, SourceTagPageEntry, VerifiedSourceRoot, resolve_source_root,
 };
 
 /// Lifecycle state of the independently-owned source catalog worker.
@@ -141,6 +141,13 @@ pub(crate) fn status(slot: &Arc<Mutex<CatalogSlot>>) -> CatalogStatus {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .status
         .clone()
+}
+
+pub(crate) fn enable_sample_preparation(slot: &Arc<Mutex<CatalogSlot>>) {
+    let slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(service) = slot.service.as_ref() {
+        service.enable_sample_preparation();
+    }
 }
 
 pub(crate) fn submit(

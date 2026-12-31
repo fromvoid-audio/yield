@@ -63,7 +63,7 @@ Yield is a focused sample-library workstation for browsing large folders, auditi
   </section>
   <section>
     <h3>Find related sounds</h3>
-    <p>Yield maintains similarity data automatically. Use Find Similar or the map view to jump through related samples inside the active browser scope.</p>
+    <p>Yield prepares the open source for similarity in the background; sample names stay grey until they are ready. Use Find Similar or the map view to jump through related samples inside the active browser scope.</p>
   </section>
 </div>
 

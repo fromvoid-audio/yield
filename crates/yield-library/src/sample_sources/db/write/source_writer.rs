@@ -25,6 +25,8 @@ pub use feature_maintenance::{FeaturePruneCursor, FeaturePrunePage};
 pub use feature_maintenance_metrics::FeatureMaintenanceMetrics;
 mod feature_metrics;
 pub use feature_metrics::SourceFeaturePublicationMetrics;
+mod feature_preparation;
+pub use feature_preparation::{FeaturePreparationEntry, FeaturePreparationState};
 mod feature_rebuild_metrics;
 mod layout_capture;
 mod layout_generation;

@@ -38,4 +38,4 @@ Run source sync from the source context menu. Use hard sync when ordinary sync d
 
 ## Why is similarity search empty?
 
-Similarity artifacts reconcile automatically. Large folders can take time to finish analysis, embeddings, layout, and clustering; use **Process Source** to prioritize the source.
+Files with a grey name are not prepared yet; Yield prepares the open source in the background. Files marked `!` cannot be used for similarity, for example because only WAV files are supported so far.

@@ -15,6 +15,7 @@ test-support = []
 yield-analysis = { path = "../yield-analysis" }
 blake3 = "1.6.1"
 thiserror = "2.0.17"
+tracing = "0.1.41"
 yield-library = { path = "../yield-library" }
 yield-scan = { path = "../yield-scan" }
 yield-source-watcher = { path = "../yield-source-watcher" }

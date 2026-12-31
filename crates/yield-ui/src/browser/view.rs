@@ -1600,6 +1600,9 @@ impl Render for Browser {
                                         let index = row.entry_index;
                                         let entry = view.entries[index].clone();
                                         let sample_ax_id = view.ax_sample_id(&entry.path);
+                                        let preparation = view
+                                            .active_source_id()
+                                            .and_then(|id| view.sample_preparation.sample(&id, &entry.relative_path));
                                         let (sample_name, _) =
                                             view.sample_name_display(&entry.relative_path);
                                         let selected = view.sample_row_is_selected_with_focus(
@@ -1690,9 +1693,21 @@ impl Render for Browser {
                                                     .text_color(if selected {
                                                         color(list_theme.colors.accent)
                                                     } else {
-                                                        color(list_theme.colors.text_primary)
+                                                        super::sample_preparation::name_color(preparation, &list_theme)
                                                     })
                                                     .child(super::similarity_list::anchor_button(view, &entry.relative_path, index, cx))
+                                                    .when_some(super::sample_preparation::problem(preparation), |cell, reason| {
+                                                        cell.child(
+                                                            div()
+                                                                .id(("sample-preparation-problem", index))
+                                                                .debug_selector(move || format!("sample-preparation-problem-{visible_index}"))
+                                                                .flex_none()
+                                                                .w(px(12.))
+                                                                .text_color(color(list_theme.colors.warning))
+                                                                .tooltip(super::toolbar::tooltip(reason.into()))
+                                                                .child("!"),
+                                                        )
+                                                    })
                                                     .child(div().debug_selector(move || format!("browser-row-label-{visible_index}")).overflow_hidden().text_ellipsis().child(sample_name.clone()))
                                                     .into_any_element(),
                                                 BrowserColumn::Rating => curation::rating_cell(

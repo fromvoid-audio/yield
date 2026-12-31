@@ -2,8 +2,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use yield_library::sample_sources::readiness::{
     FeatureArtifactClaim, FeatureArtifactPayload, FeatureArtifactPublication,
-    ReadinessFailureClassification, ReadinessRetryPolicy, ReadinessTarget, SourceFeatureInput,
-    SourceFeatureInputError,
+    ReadinessFailureClassification, ReadinessRetryPolicy, ReadinessTarget, SourceAudioStreamError,
+    SourceFeatureInput, SourceFeatureInputError,
 };
 use yield_library::sample_sources::{SourceWriter, SourceWriterError};
 
@@ -60,7 +60,12 @@ pub fn prepare_feature_job(
             writer.fail_readiness_work(
                 &revision,
                 claim.readiness_claim(),
-                ReadinessFailureClassification::Retryable,
+                failure_classification(match &error {
+                    SourceWriterError::FeatureInput(failure) => {
+                        Some(FeatureJobFailure::Input(*failure))
+                    }
+                    _ => None,
+                }),
                 match &error {
                     SourceWriterError::FeatureInput(failure) => {
                         diagnostic(FeatureJobFailure::Input(*failure)).0
@@ -69,7 +74,7 @@ pub fn prepare_feature_job(
                 },
                 "Feature input unavailable",
                 now,
-                ReadinessRetryPolicy::new(1, 60, 3).expect("bounded retry policy"),
+                retry_policy(),
             )?;
             Err(error)
         }
@@ -81,22 +86,18 @@ impl PreparedFeatureJob {
         let result = if cancel.load(Ordering::Acquire) {
             Err(FeatureJobFailure::Cancelled)
         } else {
+            // The decoder stops after its analysis window; the verified reader still consumes and
+            // hashes the rest, so features never describe bytes other than the audited ones.
             self.input
-                .read_verified_bytes(cancel)
-                .map_err(|failure| match failure {
-                    SourceFeatureInputError::Cancelled => FeatureJobFailure::Cancelled,
-                    other => FeatureJobFailure::Input(other),
+                .with_verified_audio_reader(cancel, |reader| {
+                    yield_analysis::compute_feature_vector_v1_for_wav(reader, cancel)
                 })
-                .and_then(|bytes| {
-                    yield_analysis::compute_feature_vector_v1_for_wav_bytes(&bytes, cancel).map_err(
-                        |_| {
-                            if cancel.load(Ordering::Acquire) {
-                                FeatureJobFailure::Cancelled
-                            } else {
-                                FeatureJobFailure::Computation
-                            }
-                        },
-                    )
+                .map_err(|failure| match failure {
+                    SourceAudioStreamError::Input(SourceFeatureInputError::Cancelled) => {
+                        FeatureJobFailure::Cancelled
+                    }
+                    SourceAudioStreamError::Input(failure) => FeatureJobFailure::Input(failure),
+                    SourceAudioStreamError::Processing(_) => FeatureJobFailure::Computation,
                 })
                 .and_then(|vector| {
                     FeatureArtifactPayload::from_v1_vector(&vector)
@@ -155,11 +156,11 @@ impl ComputedFeatureJob {
                 let outcome = writer.fail_readiness_work(
                     &revision,
                     self.claim.readiness_claim(),
-                    ReadinessFailureClassification::Retryable,
+                    failure_classification(Some(failure)),
                     diagnostic(failure).0,
                     diagnostic(failure).1,
                     now,
-                    ReadinessRetryPolicy::new(1, 60, 3).expect("bounded retry policy"),
+                    retry_policy(),
                 )?;
                 Ok(if outcome == yield_library::sample_sources::readiness::ReadinessFailureOutcome::RejectedStale {
                     FeatureJobOutcome::RejectedStale
@@ -167,6 +168,23 @@ impl ComputedFeatureJob {
             }
         }
     }
+}
+
+/// The same bytes always decode the same way, so only input problems are worth retrying.
+fn failure_classification(failure: Option<FeatureJobFailure>) -> ReadinessFailureClassification {
+    match failure {
+        Some(
+            FeatureJobFailure::Computation
+            | FeatureJobFailure::Input(SourceFeatureInputError::ByteLimit),
+        ) => ReadinessFailureClassification::Permanent,
+        _ => ReadinessFailureClassification::Retryable,
+    }
+}
+
+/// Back off from seconds to an hour, so a drive that disappears for an evening does not
+/// exhaust every file's attempts.
+fn retry_policy() -> ReadinessRetryPolicy {
+    ReadinessRetryPolicy::new(2, 3600, 16).expect("bounded retry policy")
 }
 
 fn diagnostic(failure: FeatureJobFailure) -> (&'static str, &'static str) {

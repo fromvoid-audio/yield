@@ -93,12 +93,14 @@ mod feature_job;
 mod feature_progress;
 mod feature_request;
 mod history_selection;
+mod sample_preparation;
 pub use feature_analysis_metrics::FeatureAnalysisMetrics;
 pub use history_selection::{
     CatalogCollectionHistoryGroup, CollectionHistoryCancellation, CollectionHistoryFailure,
     CollectionHistoryGroupRequest, CollectionHistoryRequest, PreparedCollectionOperation,
     SourceCollectionHistorySelection,
 };
+pub use sample_preparation::{SamplePreparation, SamplePreparationUpdate};
 mod playmark_tempo_dispatch;
 mod similarity_dispatch;
 mod similarity_query;
@@ -1597,6 +1599,8 @@ pub enum CatalogEvent {
         /// Owner-validated existing descriptor result.
         result: Result<SourceSimilarityResult, SimilarityDispatchFailure>,
     },
+    /// Automatic background preparation changed how many samples are ready.
+    SamplePreparation(SamplePreparationUpdate),
     /// One audited manifest entry acquired its previously deferred scanner digest.
     SourceContentDigestCommitted {
         /// Source lifecycle and previous revision that admitted the write.
@@ -2375,6 +2379,7 @@ struct AdmissionState {
     worker_panic: Option<Arc<test_support::WorkerPanicState>>,
     feature_analysis_metrics: FeatureAnalysisMetrics,
     command_metrics: command_metrics::CommandMetrics,
+    prepare_samples: bool,
     shutdown: bool,
     closed: bool,
     event_budget: usize,
@@ -2404,6 +2409,7 @@ impl AdmissionState {
             queued_commands: 0,
             command_metrics: command_metrics::CommandMetrics::new(),
             feature_analysis_metrics: FeatureAnalysisMetrics::default(),
+            prepare_samples: false,
             shutdown: false,
             closed: false,
             event_budget: 1,
@@ -4014,6 +4020,16 @@ impl CatalogService {
         })
     }
 
+    /// Keep every registered Source prepared in the background: hash and analyze whatever its
+    /// audited files still lack, now and after each later change. Progress arrives as
+    /// [`CatalogEvent::SamplePreparation`].
+    pub fn enable_sample_preparation(&self) {
+        self.admission
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .prepare_samples = true;
+    }
+
     /// Submit one typed operation without waiting for the worker.
     pub fn submit(&self, command: CatalogCommand) -> Result<(), CatalogSubmitError> {
         let started = Instant::now();
@@ -4343,6 +4359,7 @@ fn run_worker_with_sources(
         .expect("single original source worker inbox");
     let mut preparations = source_wal_preparation::WorkerReservations::new(control);
     let mut transients = transient_dispatch::Worker::default();
+    let mut sample_preparation = sample_preparation::Worker::default();
     let mut deferred = VecDeque::<QueuedCatalogCommand>::new();
     let mut pending_finalizations = HashMap::<SourceId, PendingSourceFinalization>::new();
     let mut idle = idle_maintenance::Pacing::new(Instant::now());
@@ -4372,6 +4389,7 @@ fn run_worker_with_sources(
         }
         if !preparations.has_slots() {
             transients.poll(&admission, &mut sources, test_gate.as_ref());
+            sample_preparation.poll(&events, &admission, &mut sources);
         }
         // Do not enter journal-facing commands or teardown while its original settlement
         // still owns any native reservation. Keep accepted packets/credits in existing bounds.
@@ -17873,6 +17891,8 @@ mod tests {
     mod history_selection_tests;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     mod playmark_tempo_tests;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    mod sample_preparation_tests;
     mod similarity_dispatch_tests;
     mod similarity_query_tests;
     mod transient_dispatch_tests;

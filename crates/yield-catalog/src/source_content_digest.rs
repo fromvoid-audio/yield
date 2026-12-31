@@ -105,6 +105,8 @@ pub enum SourceContentDigestOrigin {
     Transients(u64),
     /// A standalone digest request with no detector continuation.
     DigestOnly(u64),
+    /// Automatic background preparation; no caller is waiting for it.
+    Preparation,
 }
 
 /// Why the exact Source digest was not acquired.

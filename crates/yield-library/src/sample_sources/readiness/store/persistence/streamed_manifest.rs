@@ -17,7 +17,7 @@ const MAX_FILES: usize = 131_072;
 
 /// Files with a feature decoder. Keep in step with [`FEATURE_FORMAT_SQL`], which rechecks the
 /// persisted matrix independently.
-fn has_feature_decoder(path: &Path) -> bool {
+pub(crate) fn has_feature_decoder(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
 }

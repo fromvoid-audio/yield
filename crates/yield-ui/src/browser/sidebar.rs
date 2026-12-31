@@ -292,6 +292,7 @@ pub(super) fn render(
                                             let focused = motion_frame.focus_alpha > 0
                                                 && view.focus_matches_source(&root);
                                             let source_id = view.source_sessions[index].source_id.clone();
+                                            let preparation_progress = source_id.as_ref().and_then(|id| view.sample_preparation.source_progress(id));
                                             let drag_payload = source_id.as_ref().map(|source_id| SourceDragPayload {
                                                 browser: cx.entity(),
                                                 source_id: source_id.clone(),
@@ -385,6 +386,16 @@ pub(super) fn render(
                                                             })
                                                         }),
                                                 )
+                                                .when_some(preparation_progress, |row, progress| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .debug_selector(move || format!("source-preparation-{index}"))
+                                                            .text_size(px(list_theme.typography.small_size))
+                                                            .text_color(color(list_theme.colors.text_muted))
+                                                            .child(progress),
+                                                    )
+                                                })
                                                 .child(
                                                     div()
                                                         .id(("forget-source", index))

@@ -80,41 +80,50 @@ impl WavPcm {
 /// Admits at most 8 MiB and 2,000,000 interleaved samples. An input beyond
 /// either limit fails instead of returning a partial recording.
 pub fn decode_wav_pcm(bytes: &[u8], cancel: &AtomicBool) -> Result<WavPcm, WavPcmDecodeError> {
-    decode_pcm(bytes, None, cancel)
-}
-
-pub(super) fn decode_pcm(
-    bytes: &[u8],
-    prefix_seconds: Option<usize>,
-    cancel: &AtomicBool,
-) -> Result<WavPcm, WavPcmDecodeError> {
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled".into());
     }
     if bytes.len() > MAX_WAV_BYTES {
         return Err(WavPcmDecodeError::ByteLimit);
     }
-    let mut reader = open_wav(Cursor::new(bytes))?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels);
+    let reader = open_wav(Cursor::new(bytes))?;
     // Hound validates that the declared data chunk contains complete frames.
     let source_samples = reader.len() as usize;
-    let limit = match prefix_seconds {
-        Some(seconds) => source_samples.min(
-            (spec.sample_rate as usize * channels)
-                .checked_mul(seconds)
-                .ok_or("WAV sample limit")?,
-        ),
-        None => source_samples,
-    };
-    if limit == 0 {
-        return Err("WAV input contains no samples".into());
-    }
-    if limit > MAX_PCM_SAMPLES {
+    if source_samples > MAX_PCM_SAMPLES {
         return Err(WavPcmDecodeError::SampleLimit);
     }
-    let mut samples = Vec::with_capacity(limit);
-    read_pcm_samples(&mut reader, &mut samples, limit, cancel)?;
+    Ok(read_pcm(reader, source_samples, cancel)?)
+}
+
+/// Decode only the first `seconds` of a WAV stream, whatever its total length.
+///
+/// Memory is bounded by the admitted channel count and sample rate, not the encoded size.
+pub(super) fn decode_pcm_prefix(
+    input: impl Read,
+    seconds: usize,
+    cancel: &AtomicBool,
+) -> Result<WavPcm, &'static str> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Cancelled");
+    }
+    let reader = open_wav(input)?;
+    let spec = reader.spec();
+    let prefix = spec.sample_rate as usize * usize::from(spec.channels) * seconds;
+    let samples = prefix.min(reader.len() as usize);
+    read_pcm(reader, samples, cancel)
+}
+
+fn read_pcm<R: Read>(
+    mut reader: hound::WavReader<R>,
+    count: usize,
+    cancel: &AtomicBool,
+) -> Result<WavPcm, &'static str> {
+    if count == 0 {
+        return Err("WAV input contains no samples");
+    }
+    let spec = reader.spec();
+    let mut samples = Vec::with_capacity(count);
+    read_pcm_samples(&mut reader, &mut samples, count, cancel)?;
     Ok(WavPcm::from_complete_frames(samples, spec))
 }
 
@@ -245,7 +254,7 @@ mod tests {
         frames.extend([16_384, -16_384]);
         let stereo = pcm_wav(2, 1000, &frames);
         let cancel = AtomicBool::new(false);
-        let prefix = decode_pcm(&stereo, Some(8), &cancel).expect("bounded prefix");
+        let prefix = decode_pcm_prefix(stereo.as_slice(), 8, &cancel).expect("bounded prefix");
         let full = decode_wav_pcm(&stereo, &cancel).expect("full PCM");
         assert_eq!(prefix.samples().len(), frames.len() - 2);
         assert_eq!(full.samples().len(), frames.len());

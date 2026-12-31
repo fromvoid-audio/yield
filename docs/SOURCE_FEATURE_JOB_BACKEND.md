@@ -34,16 +34,20 @@ reference or substitutes a fixture receipt for published bytes.
 
 ## Bounds and failures
 
-Four held source inputs/results maximum across the process, 8 MiB encoded input,
+Four held source inputs/results maximum across the process, 256 MiB encoded input
+(streamed: the whole file is hash-checked, but only the analyzed prefix is decoded),
 2,000,000 decoded interleaved samples, at most eight channels and 192 kHz input.
 The v1 output is 183 finite f32 values, 732 immutable bytes. Too-large or missing
 input, decoding/computation failure, changes and admission backpressure preserve
-typed bounded retry diagnostics; retries use delays 1..60 seconds and at most
-three attempts. Cancellation returns the current claim to pending. A stale claim
+typed diagnostics. Undecodable or oversized content fails permanently, because the
+same bytes cannot succeed later; other failures retry after 2 seconds to 1 hour, at
+most 16 times. Cancellation returns the current claim to pending. A stale claim
 does not alter a newer claim or erase its failure evidence.
 
 Unsupported containers are not silently opened by the pathname decoder. This
-scope is one WAV feature job; other formats, broader scheduling, reverse
+scope is one WAV feature job. The catalog's background worker
+(`sample_preparation.rs`) runs these jobs for every registered source, hashing files
+whose hash the scanner deferred first; other formats, reverse
 ownership and cache corruption/eviction consumers remain explicit work under
 OPT-1708/1656/1657. An unavailable payload lookup means rebuild-needed availability,
 not proof of a usable ready artifact. The new source-owned payload has its own
