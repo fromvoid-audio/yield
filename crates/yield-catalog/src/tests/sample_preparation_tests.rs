@@ -86,7 +86,7 @@ mod fixtures {
         let snapshot = register_and_audit(&service, root, &source);
         // Off until asked for, and enabled here so no update is consumed by the audit helper.
         assert!(service.try_recv_event().is_err());
-        service.enable_sample_preparation();
+        service.enable_sample_preparation(None);
         assert!(
             snapshot
                 .manifest
@@ -129,9 +129,36 @@ mod fixtures {
         assert_eq!(removed, 1);
         let service = CatalogService::start(&fixture.guard).unwrap();
         register_and_audit(&service, root, &source);
-        service.enable_sample_preparation();
+        service.enable_sample_preparation(None);
         assert_eq!(settled(&service).0, expected);
         assert_eq!(feature_claims(&fixture, &source), claims + 2);
         service.shutdown();
+    }
+
+    #[test]
+    fn the_first_source_is_prepared_before_the_others() {
+        // Both ways round, so map order alone is unlikely to satisfy the assertion.
+        for first in 0..2 {
+            let fixture = Fixture::new(&format!("sample-preparation-order-{first}"));
+            let other_root = tempfile::tempdir().unwrap();
+            let service = CatalogService::start(&fixture.guard).unwrap();
+            let sources = ["one", "two"].map(SourceId::from_string);
+            let roots: [&Path; 2] = [fixture.root.path(), other_root.path()];
+            for (root, source) in roots.into_iter().zip(&sources) {
+                for index in 0..4 {
+                    write_test_wav(&root.join(format!("{index}.wav")), 16_000, 8_000 + index);
+                }
+                register_and_audit(&service, root, source);
+            }
+            service.enable_sample_preparation(Some(sources[first].clone()));
+            // Progress events are throttled per source, so claims show the order of the work.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while feature_claims(&fixture, &sources[1 - first]) == 0 {
+                assert!(Instant::now() < deadline, "preparation stalled");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(feature_claims(&fixture, &sources[first]), 4);
+            service.shutdown();
+        }
     }
 }

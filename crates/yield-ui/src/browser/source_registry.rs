@@ -260,10 +260,15 @@ impl SourceRegistryGlobal {
             .delete_profile_tag_vocabulary_for_acquisition(acquisition, expected_revision, label)
     }
 
-    /// Keep every registered source prepared in the background once the catalog is ready.
-    pub(crate) fn enable_sample_preparation(&self) {
+    /// Keep every registered source prepared in the background, starting with `first`.
+    pub(crate) fn enable_sample_preparation(&self, first: Option<SourceId>) {
+        #[cfg(test)]
+        if let Some(catalog) = &self.catalog_fixture {
+            catalog.enable_sample_preparation(first);
+            return;
+        }
         if let Some(service) = &self.service {
-            service.enable_sample_preparation();
+            service.enable_sample_preparation(first);
         }
     }
 
@@ -437,8 +442,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Browser, PendingRegistryMutation, SourceSession, catalog, curation_queue, source_label,
-    tag_chips, tag_completion, tag_filter, tag_library, tags,
+    Browser, PendingRegistryMutation, SourceSession, background_sources, catalog, curation_queue,
+    source_label, tag_chips, tag_completion, tag_filter, tag_library, tags,
 };
 use gpui::Context;
 
@@ -470,7 +475,7 @@ impl Browser {
         }));
     }
 
-    fn poll_source_registry(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn poll_source_registry(&mut self, cx: &mut Context<Self>) -> bool {
         self.sync_display_labels_projection();
         let mut events = Vec::new();
         let _ = cx
@@ -494,6 +499,7 @@ impl Browser {
         changed |= tags::poll(self, cx);
         changed |= tag_chips::poll(self, cx);
         changed |= self.retry_catalog_commands(cx);
+        background_sources::poll(self, cx);
         changed |= super::source_recovery::poll(self, cx);
         changed |= tag_completion::poll(self, cx);
         changed |= tag_filter::poll(self, cx);

@@ -38,4 +38,4 @@ Run source sync from the source context menu. Use hard sync when ordinary sync d
 
 ## Why is similarity search empty?
 
-Files with a grey name are not prepared yet; Yield prepares the open source in the background. Files marked `!` cannot be used for similarity, for example because only WAV files are supported so far.
+Files with a grey name are not prepared yet; Yield prepares all your sources in the background, the open one first. Files marked `!` cannot be used for similarity, for example because only WAV files are supported so far.

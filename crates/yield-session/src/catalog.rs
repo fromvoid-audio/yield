@@ -143,10 +143,13 @@ pub(crate) fn status(slot: &Arc<Mutex<CatalogSlot>>) -> CatalogStatus {
         .clone()
 }
 
-pub(crate) fn enable_sample_preparation(slot: &Arc<Mutex<CatalogSlot>>) {
+pub(crate) fn enable_sample_preparation(
+    slot: &Arc<Mutex<CatalogSlot>>,
+    first: Option<yield_library::sample_sources::SourceId>,
+) {
     let slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(service) = slot.service.as_ref() {
-        service.enable_sample_preparation();
+        service.enable_sample_preparation(first);
     }
 }
 

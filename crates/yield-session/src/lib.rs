@@ -595,9 +595,10 @@ impl SourceRegistryService {
         catalog::submit(&self.catalog, command)
     }
 
-    /// Ask a ready catalog to keep every registered source prepared in the background.
-    pub fn enable_sample_preparation(&self) {
-        catalog::enable_sample_preparation(&self.catalog);
+    /// Ask a ready catalog to keep every registered source prepared in the background, starting
+    /// with `first`.
+    pub fn enable_sample_preparation(&self, first: Option<SourceId>) {
+        catalog::enable_sample_preparation(&self.catalog, first);
     }
 
     /// Cancel an exact retained-index query, invalidating its handles and queued inspections.

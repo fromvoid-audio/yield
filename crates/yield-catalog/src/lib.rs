@@ -2380,6 +2380,7 @@ struct AdmissionState {
     feature_analysis_metrics: FeatureAnalysisMetrics,
     command_metrics: command_metrics::CommandMetrics,
     prepare_samples: bool,
+    prepare_samples_first: Option<SourceId>,
     shutdown: bool,
     closed: bool,
     event_budget: usize,
@@ -2410,6 +2411,7 @@ impl AdmissionState {
             command_metrics: command_metrics::CommandMetrics::new(),
             feature_analysis_metrics: FeatureAnalysisMetrics::default(),
             prepare_samples: false,
+            prepare_samples_first: None,
             shutdown: false,
             closed: false,
             event_budget: 1,
@@ -4022,12 +4024,15 @@ impl CatalogService {
 
     /// Keep every registered Source prepared in the background: hash and analyze whatever its
     /// audited files still lack, now and after each later change. Progress arrives as
-    /// [`CatalogEvent::SamplePreparation`].
-    pub fn enable_sample_preparation(&self) {
-        self.admission
+    /// [`CatalogEvent::SamplePreparation`]. Other Sources use only capacity that `first` leaves
+    /// free.
+    pub fn enable_sample_preparation(&self, first: Option<SourceId>) {
+        let mut state = self
+            .admission
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .prepare_samples = true;
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.prepare_samples = true;
+        state.prepare_samples_first = first;
     }
 
     /// Submit one typed operation without waiting for the worker.

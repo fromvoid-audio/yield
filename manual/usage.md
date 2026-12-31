@@ -44,7 +44,7 @@ the same shipped app platforms: macOS and Windows.
 ## Manage sources
 - Click **+** or drop a folder to add. Yield creates/uses `.yield_samples.db` and loads `.wav` entries.
 - Right-click a source row to sync, open it in the file explorer, remap it, or remove it. Add new files outside Yield? Run a sync.
-- Selecting any row loads the waveform and (by default) starts playback. Missing sources are prefixed with `!`. Yield prepares the open source for similarity in the background; sample names stay grey until they are ready.
+- Selecting any row loads the waveform and (by default) starts playback. Missing sources are prefixed with `!`. Yield prepares all sources for similarity in the background, the open one first; sample names stay grey until they are ready.
 - Use the **Folders** tree to filter which subfolders appear in the Samples list. Drag samples onto folders to move files on disk.
 
 ## Browse and triage
@@ -58,7 +58,7 @@ the same shipped app platforms: macOS and Windows.
 - **Ctrl/Cmd + C** copies the focused or selected sample file(s) to the clipboard as file drops (for DAWs/file managers). Dragging a row into the browser retags it to the active filter (All/Untagged → Neutral).
 
 ## Similarity search & map
-- Yield prepares the open source for similarity in the background. Grey names are not ready yet; `!` marks files that cannot be prepared.
+- Yield prepares all sources for similarity in the background, the open one first. Grey names are not ready yet; `!` marks files that cannot be prepared.
 - **Find similar** filters the Samples list to related items; use **Clear similar** to return to the full list.
 - **Similarity map** tab: scroll to zoom, right-drag to pan, hover or click a point to preview and focus that sample.
 

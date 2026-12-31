@@ -4,7 +4,7 @@ Similarity tools help you move by sound instead of only by folder name, filename
 
 ## Automatic Similarity Processing
 
-Yield prepares the open source for similarity in the background. It picks up new and changed files after each scan, and continues where it stopped the next time you open the source.
+Yield prepares all your sources for similarity in the background, starting with the open one. You do not need to open a source for this. It picks up new and changed files after each scan, and continues where it stopped the next time you start Yield. A source that is unavailable, such as a disconnected drive, is tried again later.
 
 The sample list shows the progress:
 

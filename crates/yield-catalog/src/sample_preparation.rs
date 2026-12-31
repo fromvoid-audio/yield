@@ -248,8 +248,8 @@ fn unix_now() -> i64 {
 pub(super) struct Worker {
     jobs: Vec<Job>,
     plans: HashMap<SourceId, Plan>,
-    /// Earliest next planning attempt after one failed.
-    plan_after: Option<Instant>,
+    /// Earliest next planning attempt for a Source whose last one failed.
+    plan_after: HashMap<SourceId, Instant>,
 }
 
 impl Worker {
@@ -260,9 +260,10 @@ impl Worker {
         admission: &Arc<Mutex<AdmissionState>>,
         sources: &mut HashMap<SourceId, RegisteredSource>,
     ) {
-        let (enabled, commands_waiting) = admission_state(admission, |state| {
+        let (enabled, first, commands_waiting) = admission_state(admission, |state| {
             (
                 state.prepare_samples && !state.shutdown && !state.closed,
+                state.prepare_samples_first.clone(),
                 state.queued_commands > 0,
             )
         });
@@ -285,7 +286,15 @@ impl Worker {
         }
         // Explicit requests always run before more background work is admitted.
         if !commands_waiting {
-            self.start(sources);
+            if let Some((source_id, source)) = first
+                .as_ref()
+                .and_then(|id| Some((id, sources.get_mut(id)?)))
+            {
+                self.start(source_id, source);
+            }
+            for (source_id, source) in sources.iter_mut() {
+                self.start(source_id, source);
+            }
         }
     }
 
@@ -297,6 +306,8 @@ impl Worker {
         };
         self.plans
             .retain(|source_id, plan| current(source_id, plan.lifecycle_generation));
+        self.plan_after
+            .retain(|source_id, _| sources.contains_key(source_id));
         self.jobs.retain(|job| {
             let keep = current(&job.source_id, job.lifecycle_generation);
             if !keep {
@@ -314,7 +325,11 @@ impl Worker {
             return;
         }
         let now = Instant::now();
-        if self.plan_after.is_some_and(|after| now < after) {
+        if self
+            .plan_after
+            .get(source_id)
+            .is_some_and(|after| now < *after)
+        {
             return;
         }
         let committed = snapshot.committed_revision;
@@ -335,37 +350,40 @@ impl Worker {
         }
         match Plan::load(source, committed, fingerprint) {
             Ok(plan) => {
+                self.plan_after.remove(source_id);
                 self.plans.insert(source_id.clone(), plan);
             }
             Err(error) => {
                 tracing::warn!("Sample preparation could not plan yet: {error}");
-                self.plan_after = Some(now + Duration::from_secs(1));
+                self.plan_after
+                    .insert(source_id.clone(), now + Duration::from_secs(1));
             }
         }
     }
 
-    fn start(&mut self, sources: &mut HashMap<SourceId, RegisteredSource>) {
-        for (source_id, source) in sources.iter_mut() {
-            let Some(plan) = self.plans.get_mut(source_id) else {
-                continue;
+    /// Fill the free job slots from one Source.
+    fn start(&mut self, source_id: &SourceId, source: &mut RegisteredSource) {
+        let Some(plan) = self.plans.get_mut(source_id) else {
+            return;
+        };
+        while plan.fingerprint.is_some() && self.jobs.len() < PARALLEL_JOBS {
+            // A committed hash advances the revision, so hashing never overlaps other work on the
+            // same Source.
+            let mut own_jobs = self.jobs.iter().filter(|job| &job.source_id == source_id);
+            let idle = own_jobs.clone().next().is_none();
+            if own_jobs.any(|job| job.step == Step::Hash) || !(plan.hashes.is_empty() || idle) {
+                return;
+            }
+            let Some((path, step)) = plan.next(Instant::now()) else {
+                return;
             };
-            // A committed hash advances the revision, so hashing never overlaps other work.
-            while plan.fingerprint.is_some()
-                && self.jobs.len() < PARALLEL_JOBS
-                && self.jobs.iter().all(|job| job.step != Step::Hash)
-                && (plan.hashes.is_empty() || self.jobs.is_empty())
-            {
-                let Some((path, step)) = plan.next(Instant::now()) else {
-                    break;
-                };
-                if step == Step::Hash && !self.jobs.is_empty() {
-                    plan.hashes.push_front(path);
-                    break;
-                }
-                match start_job(source_id, source, &path, step) {
-                    Ok(job) => self.jobs.push(job),
-                    Err(outcome) => plan.apply(path, outcome),
-                }
+            if step == Step::Hash && !idle {
+                plan.hashes.push_front(path);
+                return;
+            }
+            match start_job(source_id, source, &path, step) {
+                Ok(job) => self.jobs.push(job),
+                Err(outcome) => plan.apply(path, outcome),
             }
         }
     }
