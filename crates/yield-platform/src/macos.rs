@@ -56,7 +56,10 @@ define_class!(
     #[name = "YieldNativeFileDragSource"]
     struct DragSource;
 
-    impl DragSource {
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    // objc2 debug builds abort on first use unless the required callback is declared here.
+    unsafe impl NSDraggingSource for DragSource {
         #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
         fn source_operation_mask(
             &self,
@@ -81,9 +84,6 @@ define_class!(
             drop(callback_guard);
         }
     }
-
-    unsafe impl NSObjectProtocol for DragSource {}
-    unsafe impl NSDraggingSource for DragSource {}
 );
 
 impl DragSource {
@@ -331,7 +331,8 @@ fn completion_for_operation(operation: NSDragOperation) -> FileDragCompletion {
 
 #[cfg(test)]
 mod tests {
-    use super::{completion_for_operation, install_unique, take_matching};
+    use super::{DragSource, completion_for_operation, install_unique, take_matching};
+    use objc2::ClassType;
     use objc2_app_kit::NSDragOperation;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -347,6 +348,12 @@ mod tests {
     struct TestSession {
         identity: u64,
         _probe: DropProbe,
+    }
+
+    /// Registration is lazy, so a missing protocol callback otherwise first aborts mid-drag.
+    #[test]
+    fn drag_source_registers_every_required_protocol_callback() {
+        assert_eq!(DragSource::class().name(), c"YieldNativeFileDragSource");
     }
 
     #[test]
