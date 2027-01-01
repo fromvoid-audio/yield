@@ -36,6 +36,13 @@ const MAX_LEASE_SCHEMA_SQL_BYTES: i64 = 4096;
 const MAX_LEASE_TRIGGER_COUNT: i64 = 64;
 const MAX_HARVEST_OBSERVATION_BATCH: usize = 128;
 
+#[cfg(test)]
+thread_local! {
+    /// Full control-connection ownership validations performed by the current test thread.
+    pub(super) static CONTROL_VALIDATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Typed failures from the physical-source ownership boundary.
 #[derive(Debug, Error)]
 pub enum SourceLeaseError {
@@ -1343,6 +1350,8 @@ impl SourceLease {
     }
 
     fn validate_control_connection(&self, connection: &Connection) -> Result<(), SourceLeaseError> {
+        #[cfg(test)]
+        CONTROL_VALIDATIONS.with(|count| count.set(count.get() + 1));
         self.validate_authority_handles()?;
         self.database_file_binding
             .validate(connection)

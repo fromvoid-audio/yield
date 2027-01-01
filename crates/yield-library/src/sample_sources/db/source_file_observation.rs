@@ -74,6 +74,27 @@ pub struct SourceFileObservation {
     fence: SourceReferenceFence,
 }
 impl SourceFileObservation {
+    /// Bind already fenced facts after bounding every retained identity string.
+    fn issue(
+        path: StoredRelativePath,
+        facts: FileFacts,
+        fence: SourceReferenceFence,
+    ) -> Result<Self, SourceFileObservationError> {
+        let revision = fence.source_revision();
+        let accounted = path.as_str().len()
+            + revision.source_id().as_str().len()
+            + revision.root_identity().as_bytes().len()
+            + revision.database_identity().len()
+            + revision.root_binding_identity().len()
+            + facts.file_identity.as_ref().map_or(0, String::len)
+            + facts.content_hash.as_ref().map_or(0, String::len)
+            + 256;
+        if accounted > 65536 {
+            return Err(SourceFileObservationError::Malformed);
+        }
+        Ok(Self { path, facts, fence })
+    }
+
     pub(crate) fn profile_acquisition_identity(&self) -> Option<String> {
         self.fence.profile_acquisition_identity()
     }
@@ -222,21 +243,35 @@ impl SourceWriter {
             .map_err(|_| SourceFileObservationError::InvalidPath)?;
         let fence = self.reference_read_fence()?;
         let facts = fence.file_facts(&path)?;
-        let revision = fence.source_revision();
-        let accounted = path.as_str().len()
-            + revision.source_id().as_str().len()
-            + revision.root_identity().as_bytes().len()
-            + revision.database_identity().len()
-            + revision.root_binding_identity().len()
-            + facts.file_identity.as_ref().map_or(0, String::len)
-            + facts.content_hash.as_ref().map_or(0, String::len)
-            + 256;
-        if accounted > 65536 {
-            return Err(SourceFileObservationError::Malformed);
-        }
         // file_facts already validates the issuing owner and exact revision before and after
         // reading this row. Consumers revalidate the point-in-time observation at each use.
-        Ok(SourceFileObservation { path, facts, fence })
+        SourceFileObservation::issue(path, facts, fence)
+    }
+
+    /// Observe one bounded Harvest cohort in input order under a single ownership fence.
+    ///
+    /// Full owner, lease and audit validation brackets the whole cohort instead of every row,
+    /// so its filesystem and SQLite cost does not grow with the path count. `should_continue`
+    /// is checked before each row; `None` means it stopped the read and no facts were issued.
+    /// The same read-only and point-in-time limits as [`Self::observe_file_identity`] apply.
+    pub fn observe_harvest_file_identities(
+        &self,
+        paths: &[StoredRelativePath],
+        mut should_continue: impl FnMut() -> bool,
+    ) -> Result<Option<Vec<SourceFileObservation>>, SourceFileObservationError> {
+        if !should_continue() {
+            return Ok(None);
+        }
+        let fence = self.reference_read_fence()?;
+        let Some(facts) = fence.file_facts_for_paths(paths, &mut should_continue)? else {
+            return Ok(None);
+        };
+        paths
+            .iter()
+            .zip(facts)
+            .map(|(path, facts)| SourceFileObservation::issue(path.clone(), facts, fence.clone()))
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 }
 

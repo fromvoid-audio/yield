@@ -10,7 +10,7 @@ use yield_library::sample_sources::library::{
 };
 mod dispatch;
 pub(crate) mod filter;
-mod read;
+pub(crate) mod read;
 pub(super) use dispatch::dispatch;
 pub(super) use filter::dispatch as dispatch_filter;
 pub use filter::{CatalogHarvestFilter, HarvestFilterChoice, SourceHarvestFilterRequest};

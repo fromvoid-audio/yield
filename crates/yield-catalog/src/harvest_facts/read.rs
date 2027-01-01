@@ -1,5 +1,6 @@
 //! Source/root/browser validation and bounded wait on the genuine global read client.
 use super::*;
+use yield_library::sample_sources::db::SourceFileObservation;
 use yield_library::sample_sources::library::{HarvestFactsRequest, LibraryError};
 pub(super) fn read(
     source: &RegisteredSource,
@@ -38,23 +39,18 @@ pub(super) fn read_until(
         return Err(HarvestFactsFailure::OwnerUnavailable);
     }
     check(source, request, cancellation, token, admission, guard)?;
-    let mut files = Vec::with_capacity(request.paths.len());
-    for path in &request.paths {
-        if canceled(cancellation, token) {
-            return Err(HarvestFactsFailure::Canceled);
-        }
-        if Instant::now() >= deadline {
-            return Err(HarvestFactsFailure::QueryBudget);
-        }
-        let observation = source
-            .database
-            .writer
-            .observe_file_identity(path.clone())
-            .map_err(|_| HarvestFactsFailure::IdentityUnavailable)?;
-        if observation.source_revision().revision() != request.revision {
-            return Err(HarvestFactsFailure::StaleSource);
-        }
-        files.push(observation);
+    let files = observe(
+        &source.database.writer,
+        &request.paths,
+        cancellation,
+        token,
+        deadline,
+    )?;
+    if files
+        .iter()
+        .any(|file| file.source_revision().revision() != request.revision)
+    {
+        return Err(HarvestFactsFailure::StaleSource);
     }
     // Internal cancellation stops timed-out work while preserving the caller's failure delivery.
     let mut pending = PendingRead {
@@ -87,6 +83,27 @@ pub(super) fn read_until(
     }
     pending.armed = false;
     Ok(batch)
+}
+/// Observe the whole chunk under one source fence, stopping at cancellation or the deadline.
+pub(crate) fn observe(
+    writer: &SourceWriter,
+    paths: &[StoredRelativePath],
+    cancellation: &HarvestFactsCancellation,
+    token: &Arc<AtomicBool>,
+    deadline: Instant,
+) -> Result<Vec<SourceFileObservation>, HarvestFactsFailure> {
+    writer
+        .observe_harvest_file_identities(paths, || {
+            !canceled(cancellation, token) && Instant::now() < deadline
+        })
+        .map_err(|_| HarvestFactsFailure::IdentityUnavailable)?
+        .ok_or_else(|| {
+            if canceled(cancellation, token) {
+                HarvestFactsFailure::Canceled
+            } else {
+                HarvestFactsFailure::QueryBudget
+            }
+        })
 }
 struct PendingRead {
     cancellation: HarvestFactsCancellation,

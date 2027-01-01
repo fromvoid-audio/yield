@@ -183,6 +183,45 @@ fn harvest_observation_batch_preserves_exact_facts_and_performs_only_reads() {
 }
 
 #[test]
+fn harvest_cohort_observation_matches_single_reads_without_per_path_ownership_checks() {
+    use super::super::source_lease::CONTROL_VALIDATIONS;
+
+    let f = Fixture::new();
+    let paths = ["plain.txt", "nested/é.wav"].map(|p| StoredRelativePath::new(p).unwrap());
+    let observe = |paths: &[StoredRelativePath]| {
+        let before = CONTROL_VALIDATIONS.get();
+        let observations = f
+            .writer()
+            .observe_harvest_file_identities(paths, || true)
+            .unwrap()
+            .unwrap();
+        (observations, CONTROL_VALIDATIONS.get() - before)
+    };
+    let (_, single_cost) = observe(&paths[..1]);
+    let (cohort, cohort_cost) = observe(&paths);
+    assert!(single_cost > 0);
+    assert_eq!(cohort_cost, single_cost);
+    assert_eq!(cohort.len(), paths.len());
+    for (observation, path) in cohort.iter().zip(&paths) {
+        let single = f.observe(path.as_str()).unwrap();
+        assert_eq!(observation.path(), path);
+        assert_eq!(observation.facts, single.facts);
+        assert_eq!(observation.source_revision(), single.source_revision());
+    }
+    assert!(SourceFileObservation::validate_harvest_batch(&cohort, || true).unwrap());
+
+    let missing = [
+        paths[0].clone(),
+        StoredRelativePath::new("absent.wav").unwrap(),
+    ];
+    assert!(matches!(
+        f.writer()
+            .observe_harvest_file_identities(&missing, || true),
+        Err(SourceFileObservationError::Missing)
+    ));
+}
+
+#[test]
 fn harvest_observation_batch_catches_a_row_changed_during_the_cohort() {
     use std::cell::Cell;
 
