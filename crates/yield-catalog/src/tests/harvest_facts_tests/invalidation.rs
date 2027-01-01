@@ -1,9 +1,5 @@
 // Actual owner mutation and lifecycle tests; secondary source seeds are metadata fixtures.
-fn authored_secondary(fixture: &Fixture, global: &GlobalLibraryWriter) {
-    use yield_library::operation_journal::{OperationId, StoredRelativePath};
-    use yield_library::sample_sources::library::{
-        HarvestAuthoredRequest, HarvestAuthoredSnapshotRequest,
-    };
+fn secondary_writer(fixture: &Fixture) -> (tempfile::TempDir, SourceWriter) {
     let root = tempfile::tempdir().unwrap();
     let db = SourceDatabase::open_for_catalog_with_profile_guard(
         root.path(),
@@ -35,6 +31,14 @@ fn authored_secondary(fixture: &Fixture, global: &GlobalLibraryWriter) {
             None,
         )
         .unwrap();
+    (root, writer)
+}
+fn authored_secondary(fixture: &Fixture, global: &GlobalLibraryWriter) {
+    use yield_library::operation_journal::{OperationId, StoredRelativePath};
+    use yield_library::sample_sources::library::{
+        HarvestAuthoredRequest, HarvestAuthoredSnapshotRequest,
+    };
+    let (_root, writer) = secondary_writer(fixture);
     let observation = writer
         .observe_file_identity(StoredRelativePath::new("other.wav").unwrap())
         .unwrap()
@@ -62,6 +66,24 @@ fn authored_secondary(fixture: &Fixture, global: &GlobalLibraryWriter) {
         .recv_timeout(Duration::from_secs(3))
         .unwrap()
         .unwrap();
+}
+#[test]
+fn harvest_catalog_observation_stops_at_the_deadline_or_cancellation() {
+    use yield_library::operation_journal::StoredRelativePath;
+    let fixture = Fixture::new("catalog-harvest-observe");
+    let (_root, writer) = secondary_writer(&fixture);
+    let paths = [StoredRelativePath::new("other.wav").unwrap()];
+    let cancellation = HarvestFactsCancellation::new();
+    let token = Arc::new(AtomicBool::new(false));
+    let observe = |deadline| {
+        crate::harvest_facts::read::observe(&writer, &paths, &cancellation, &token, deadline)
+    };
+    let expired = Instant::now();
+    let live = expired + Duration::from_secs(60);
+    assert_eq!(observe(live).unwrap().len(), 1);
+    assert_eq!(observe(expired).unwrap_err(), HarvestFactsFailure::QueryBudget);
+    cancellation.cancel();
+    assert_eq!(observe(live).unwrap_err(), HarvestFactsFailure::Canceled);
 }
 #[test]
 fn harvest_catalog_actual_global_write_invalidates_queued_and_cached_facts() {
