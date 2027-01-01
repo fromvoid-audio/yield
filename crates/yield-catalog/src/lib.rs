@@ -103,7 +103,6 @@ pub use history_selection::{
 pub use sample_preparation::{SamplePreparation, SamplePreparationUpdate};
 mod playmark_tempo_dispatch;
 mod similarity_dispatch;
-mod similarity_query;
 mod source_content_digest;
 mod transient_dispatch;
 mod transient_job;
@@ -121,11 +120,7 @@ pub use playmark_tempo_dispatch::{
     SourcePlaymarkTempoRequest,
 };
 pub use similarity_dispatch::{
-    SimilarityCancellation, SimilarityDispatchFailure, SourceSimilarityRequest,
-};
-pub use similarity_query::{
-    SimilarityCandidateOutcome, SimilarityQueryError, SourceSimilarityQuery,
-    SourceSimilarityResult, SourceSimilarityRow, query_source_similarity,
+    AspectScores, SimilarityCancellation, SimilarityDispatchFailure, SourceSimilarityRequest,
 };
 pub use source_content_digest::{
     SourceContentDigestFailure, SourceContentDigestOrigin, SourceContentDigestRequest,
@@ -656,9 +651,9 @@ pub enum CatalogCommand {
         /// Genuine privately produced observation and exact command correlation.
         operation: PreparedCollectionOperation,
     },
-    /// Read one bounded explicit anchor/aspect set on the retained owner.
+    /// Score every prepared sample of one source against an anchor on the retained owner.
     RequestSimilarity {
-        /// Immutable validated source/path/query binding.
+        /// Immutable validated source/anchor/manifest binding.
         request: SourceSimilarityRequest,
         /// Cancellation retained through queued delivery.
         cancellation: SimilarityCancellation,
@@ -1596,8 +1591,8 @@ pub enum CatalogEvent {
         request: SourceSimilarityRequest,
         /// Cheap delivery/render cancellation fence.
         cancellation: SimilarityCancellation,
-        /// Owner-validated existing descriptor result.
-        result: Result<SourceSimilarityResult, SimilarityDispatchFailure>,
+        /// Scores of each manifest entry, in manifest order.
+        result: Result<Vec<AspectScores>, SimilarityDispatchFailure>,
     },
     /// Automatic background preparation changed how many samples are ready.
     SamplePreparation(SamplePreparationUpdate),
@@ -3342,7 +3337,7 @@ fn command_tag_read_payload_bytes(command: &CatalogCommand) -> Result<usize, Cat
         CatalogCommand::RequestCollectionHistoryGroup { request, .. } => {
             Ok(request.charged_bytes())
         }
-        CatalogCommand::RequestSimilarity { .. } => Ok(similarity_dispatch::MAX_RESULT_BYTES),
+        CatalogCommand::RequestSimilarity { request, .. } => Ok(request.result_bytes()),
         CatalogCommand::RequestTransientMarkers { request, .. } => Ok(request.result_bytes()),
         CatalogCommand::RequestSourceContentDigest { .. } => Ok(source_content_digest::EVENT_BYTES),
         CatalogCommand::PlaymarkTempo { request, .. } => {
@@ -17899,6 +17894,5 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     mod sample_preparation_tests;
     mod similarity_dispatch_tests;
-    mod similarity_query_tests;
     mod transient_dispatch_tests;
 }

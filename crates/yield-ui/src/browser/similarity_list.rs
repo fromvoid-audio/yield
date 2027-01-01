@@ -1,684 +1,656 @@
-//! Explicit bounded sample similarity and memory-only projection fences.
-use super::{Browser, catalog, catalog_metadata::CatalogMetadataContext};
-use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
-use std::{path::PathBuf, sync::Arc};
-use yield_core::{AudioFileId, FolderScope, PlaybackTypeFilter, RatingFilter, SortSpec};
+//! Similarity search shown inside the sample list.
+//!
+//! Activating a sample's similarity icon pins it to the top of the browser and ranks the other
+//! samples below it. The catalog scores the whole source once; choosing and weighting aspects
+//! only reorders those scores.
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui::{AnyElement, Context, FontWeight, ScrollStrategy, SharedString, div, prelude::*, px};
+use yield_core::AudioFile;
 use yield_design::Theme;
-use yield_library::sample_sources::SourcePublicationFence;
+use yield_library::sample_sources::SourceId;
 use yield_session::{
-    CatalogCommand, CatalogEvent, SimilarityAspect, SimilarityCancellation,
-    SourceSimilarityRequest, SourceSimilarityResult, SourceSimilarityRow,
+    AspectScores, CatalogCommand, CatalogEvent, CatalogSubmitError, SamplePreparation,
+    SimilarityAspect, SimilarityCancellation, SimilarityDispatchFailure, SourceSimilarityRequest,
 };
 
-pub(super) const ASPECTS: [(SimilarityAspect, &str); 5] = [
-    (SimilarityAspect::Overall, "Overall"),
-    (SimilarityAspect::Spectrum, "Spectrum"),
-    (SimilarityAspect::Timbre, "Timbre"),
-    (SimilarityAspect::Pitch, "Pitch proxy"),
-    (SimilarityAspect::Amplitude, "Amplitude"),
+use super::{Browser, catalog, sample_preparation, toolbar::tooltip};
+use crate::theme::color;
+
+const ASPECTS: [(SimilarityAspect, &str, &str); 5] = [
+    (
+        SimilarityAspect::Overall,
+        "Overall",
+        "Every measured property together",
+    ),
+    (
+        SimilarityAspect::Spectrum,
+        "Spectrum",
+        "Broad frequency shape",
+    ),
+    (SimilarityAspect::Timbre, "Timbre", "Tone color"),
+    (
+        SimilarityAspect::Pitch,
+        "Pitch",
+        "Tonal center, estimated from the spectrum",
+    ),
+    (SimilarityAspect::Amplitude, "Amp", "Loudness and envelope"),
 ];
+const WEIGHT_STEP: f32 = 0.25;
+/// Ask again when an accepted request has produced no answer for this long.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pause before asking again when the catalog had moved on from the browser's revision.
+const STALE_RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct SimilarityListState {
     next_generation: u64,
-    active: Option<Projection>,
-    settings: AspectSettings,
+    active: Option<Search>,
+    aspects: [AspectControl; 5],
 }
+
 #[derive(Clone, Copy)]
 struct AspectControl {
     enabled: bool,
     weight: f32,
 }
-struct AspectSettings {
-    weighting_enabled: bool,
-    controls: [AspectControl; 5],
-}
-impl Default for AspectSettings {
+
+impl Default for AspectControl {
     fn default() -> Self {
         Self {
-            weighting_enabled: false,
-            controls: [AspectControl {
-                enabled: true,
-                weight: 1.0,
-            }; 5],
+            enabled: true,
+            weight: 1.0,
         }
-    }
-}
-impl AspectSettings {
-    fn effective_score(&self, scores: &[Option<f32>; 5]) -> Option<f32> {
-        let finite =
-            |score: Option<f32>| score.filter(|s| s.is_finite()).map(|s| s.clamp(-1.0, 1.0));
-        let raw = finite(scores[SimilarityAspect::Overall.index()])?;
-        if !self.weighting_enabled {
-            return Some(raw);
-        }
-        let mut sum = 0.0;
-        let mut weight = 0.0;
-        for (index, control) in self.controls.iter().enumerate() {
-            if control.enabled && control.weight > f32::EPSILON {
-                if let Some(score) = finite(scores[index]) {
-                    sum += score * control.weight;
-                    weight += control.weight;
-                }
-            }
-        }
-        Some(if weight <= f32::EPSILON {
-            raw
-        } else {
-            (sum / weight).clamp(-1.0, 1.0)
-        })
-    }
-}
-fn normalized_weight(weight: f32) -> f32 {
-    if weight.is_finite() {
-        weight.clamp(0.0, 1.0)
-    } else {
-        1.0
     }
 }
 
-#[derive(Clone)]
-struct ViewBinding {
-    context: CatalogMetadataContext,
-    scan_generation: u64,
-    catalog_generation: u64,
-    query: String,
-    folder: Option<PathBuf>,
-    folder_scope: FolderScope,
-    collection: Option<usize>,
-    rating: RatingFilter,
-    playback: PlaybackTypeFilter,
-    sort: SortSpec,
-    age: yield_core::PlaybackAgeFilter,
-    curation_queue: yield_core::CurationQueueMode,
-    enabled_filters: [bool; 3],
-    reveal: Option<AudioFileId>,
+struct Search {
+    anchor: PathBuf,
+    relative_anchor: PathBuf,
+    attempt: Option<Attempt>,
+    /// Circumstances the latest answer was computed for.
+    answered: Option<Inputs>,
+    /// Bar heights from 0 to 1 per entry, in browser entry order.
+    levels: Vec<AspectScores>,
+    failure: Option<SharedString>,
 }
-struct Projection {
-    binding: ViewBinding,
+
+struct Attempt {
     request: SourceSimilarityRequest,
     cancellation: SimilarityCancellation,
-    fence: Option<SourcePublicationFence>,
-    result: Option<SourceSimilarityResult>,
-    status: String,
-    terminal: bool,
+    inputs: Inputs,
+    retry_at: Instant,
 }
-impl Drop for Projection {
+
+impl Drop for Attempt {
     fn drop(&mut self) {
         self.cancellation.cancel();
     }
 }
-impl SimilarityListState {
-    pub(super) fn cancel(&mut self) {
-        self.active = None;
-    }
+
+/// Everything that can change a search's answer. A search is repeated when this changes.
+#[derive(Clone, PartialEq)]
+struct Inputs {
+    source_id: SourceId,
+    lifecycle: u64,
+    revision: u64,
+    entry_count: usize,
+    anchor: Option<SamplePreparation>,
+    source_is_preparing: bool,
 }
-impl ViewBinding {
-    fn capture(browser: &Browser) -> Option<Self> {
-        Some(Self {
-            context: browser.catalog_metadata.context()?,
-            scan_generation: browser.scan_generation,
-            catalog_generation: browser.catalog_next_generation,
-            query: browser.view_model.query().to_owned(),
-            folder: browser.view_model.folder().map(PathBuf::from),
-            folder_scope: browser.view_model.folder_scope(),
-            collection: browser.view_model.collection_filter(),
-            rating: browser.view_model.rating_filter(),
-            playback: browser.view_model.playback_type_filter(),
-            sort: browser.view_model.sort(),
-            age: browser.view_model.playback_age_filter(),
-            curation_queue: browser.view_model.curation_queue(),
-            enabled_filters: filter_enablement(browser),
-            reveal: browser.view_model.reveal_id().cloned(),
+
+impl Inputs {
+    /// Return `None` until the catalog has confirmed the browser's current file list.
+    fn current(browser: &Browser, anchor: &Path) -> Option<Self> {
+        let context = browser.catalog_metadata.context_ref()?;
+        let preparation = &browser.sample_preparation;
+        (context.entry_indices.len() == browser.entries.len()).then(|| Self {
+            source_id: context.source_id.clone(),
+            lifecycle: context.lifecycle_generation,
+            revision: context.revision,
+            entry_count: browser.entries.len(),
+            anchor: preparation.sample(&context.source_id, anchor),
+            source_is_preparing: preparation.source_progress(&context.source_id).is_some(),
         })
     }
-    fn is_current(&self, browser: &Browser) -> bool {
-        let Some(context) = browser.catalog_metadata.context() else {
-            return false;
-        };
-        let Some(activation) = browser.catalog_activation.as_ref() else {
-            return false;
-        };
-        let session = browser
-            .active_source
-            .and_then(|index| browser.source_sessions.get(index));
-        browser.root.as_ref() == Some(&self.context.root)
-            && session.is_some_and(|session| {
-                session.root == self.context.root
-                    && session.source_id.as_ref() == Some(&self.context.source_id)
-            })
-            && activation.source_id == self.context.source_id
-            && activation.root == self.context.root
-            && activation.lifecycle_generation == self.context.lifecycle_generation
-            && activation.registered
-            && activation.registration_admitted
-            && activation.audit_finished
-            && activation.audit_error.is_none()
-            && context.source_id == self.context.source_id
-            && context.root == self.context.root
-            && context.root_identity == self.context.root_identity
-            && context.lifecycle_generation == self.context.lifecycle_generation
-            && context.directory_generation == self.context.directory_generation
-            && context.revision == self.context.revision
-            && Arc::ptr_eq(&context.entry_indices, &self.context.entry_indices)
-            && browser.scan_generation == self.scan_generation
-            && browser.catalog_next_generation == self.catalog_generation
-            && browser.view_model.query() == self.query
-            && browser.view_model.folder() == self.folder.as_deref()
-            && browser.view_model.folder_scope() == self.folder_scope
-            && browser.view_model.collection_filter() == self.collection
-            && browser.view_model.rating_filter() == self.rating
-            && browser.view_model.playback_type_filter() == self.playback
-            && browser.view_model.sort() == self.sort
-            && browser.view_model.playback_age_filter() == self.age
-            && browser.view_model.curation_queue() == self.curation_queue
-            && filter_enablement(browser) == self.enabled_filters
-            && browser.view_model.reveal_id() == self.reveal.as_ref()
-            && !super::tag_filter::scope_pending(browser)
-    }
 }
-impl Projection {
-    fn is_current(&self, browser: &Browser) -> bool {
-        !self.cancellation.is_cancelled()
-            && self
-                .fence
-                .as_ref()
-                .is_none_or(SourcePublicationFence::is_live)
-            && self.binding.is_current(browser)
-            && self.candidates_match(browser)
-    }
-    fn candidates_match(&self, browser: &Browser) -> bool {
-        let mut index = 0;
-        for row in browser.view_model.rows().iter().take(65) {
-            let Some(entry) = browser.entries.get(row.entry_index) else {
-                return false;
-            };
-            let Some(path) = entry.relative_path.to_str() else {
-                return false;
-            };
-            if path == self.request.anchor() {
-                continue;
-            }
-            if index == 64 {
-                break;
-            }
-            if self.request.candidates().get(index).map(String::as_str) != Some(path) {
-                return false;
-            }
-            index += 1;
-        }
-        index == self.request.candidates().len()
-    }
-    fn accepts_result(&self, result: &SourceSimilarityResult) -> bool {
-        let query = result.query();
-        let revision = query.revision();
-        revision.source_id() == self.request.source_id()
-            && revision.lifecycle_generation() == self.request.lifecycle_generation()
-            && revision.revision() == self.request.revision()
-            && revision.root_identity() == &self.binding.context.root_identity
-            && query.anchor().relative_path.as_deref() == Some(self.request.anchor())
-            && query.aspect() == self.request.aspect()
-            && query.generation() == self.request.generation()
-            && result.rows().len() == self.request.candidates().len()
-            && result.rows().iter().all(|row| {
-                row.target()
-                    .relative_path
-                    .as_ref()
-                    .is_some_and(|path| self.request.candidates().contains(path))
-            })
-    }
+
+/// Convert a cosine to a bar height: 1 for the same direction, 0 for nothing in common.
+///
+/// Cosines of real samples crowd towards 1 (the median pair scores 0.8 for spectrum), so the
+/// angle between the descriptors is used instead. It keeps both ends and the order of results
+/// while making near matches distinguishable.
+fn level(cosine: f32) -> f32 {
+    1.0 - cosine.clamp(0.0, 1.0).acos() / std::f32::consts::FRAC_PI_2
 }
-impl Browser {
-    fn set_similarity_aspect_enabled(
-        &mut self,
-        aspect: SimilarityAspect,
-        enabled: bool,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if control_is_current(self, generation) {
-            self.similarity_list.settings.controls[aspect.index()].enabled = enabled;
-            cx.notify();
-        }
+
+/// Weighted mean of the available levels. With nothing enabled, `Overall` decides.
+fn ranking(aspects: &[AspectControl; 5], levels: &AspectScores) -> Option<f32> {
+    let weight = |control: &AspectControl| {
+        if control.enabled { control.weight } else { 0.0 }
+    };
+    if aspects.iter().all(|control| weight(control) <= 0.0) {
+        return levels[SimilarityAspect::Overall.index()];
     }
-    fn set_similarity_aspect_weight(
-        &mut self,
-        aspect: SimilarityAspect,
-        weight: f32,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if control_is_current(self, generation) {
-            self.similarity_list.settings.controls[aspect.index()].weight =
-                normalized_weight(weight);
-            cx.notify();
-        }
+    let (sum, total) = aspects
+        .iter()
+        .zip(levels)
+        .filter_map(|(control, level)| level.map(|level| (level, weight(control))))
+        .fold((0.0, 0.0), |(sum, total), (level, weight)| {
+            (sum + level * weight, total + weight)
+        });
+    (total > 0.0).then(|| sum / total)
+}
+
+/// Return to the ordinary list without touching focus; for use when the source goes away.
+pub(super) fn close(browser: &mut Browser) {
+    browser.similarity_list.active = None;
+    browser.view_model.clear_similarity(&browser.entries);
+}
+
+/// Repeat the search when its inputs changed or its answer went missing.
+pub(super) fn poll(browser: &mut Browser, cx: &mut Context<Browser>) -> bool {
+    let Some(search) = browser.similarity_list.active.as_ref() else {
+        return false;
+    };
+    let Some(inputs) = Inputs::current(browser, &search.relative_anchor) else {
+        return false;
+    };
+    let is_waiting = search
+        .attempt
+        .as_ref()
+        .is_some_and(|attempt| attempt.inputs == inputs && Instant::now() < attempt.retry_at);
+    let is_answered = search.answered.as_ref() == Some(&inputs)
+        && (search.failure.is_some() || browser.view_model.is_similarity_active());
+    if is_waiting || (is_answered && search.attempt.is_none()) {
+        return false;
     }
-    fn set_similarity_aspect_weighting_enabled(
-        &mut self,
-        enabled: bool,
-        generation: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if control_is_current(self, generation) {
-            self.similarity_list.settings.weighting_enabled = enabled;
-            cx.notify();
-        }
+    if !browser
+        .entries
+        .iter()
+        .any(|entry| entry.path == search.anchor)
+    {
+        browser.close_similarity(cx);
+        browser.set_playback_status("The similarity search ended because its sample is gone");
+        return true;
     }
-    /// Toggle one audited row's anchor; every aspect change gets a fresh request.
-    pub(super) fn toggle_similarity_anchor(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.similarity_list.active.as_ref().is_some_and(|p| {
-            p.is_current(self) && p.request.anchor() == path.to_str().unwrap_or("")
-        }) {
-            self.similarity_list.cancel();
-            cx.notify();
-            return;
-        }
-        self.request_similarity(path, SimilarityAspect::Overall, cx);
-    }
-    fn request_similarity(
-        &mut self,
-        path: PathBuf,
-        aspect: SimilarityAspect,
-        cx: &mut Context<Self>,
-    ) {
-        self.similarity_list.cancel();
-        let Some(context) = self.catalog_metadata.context() else {
-            self.set_playback_status("Similarity unavailable: refresh the source catalog");
-            cx.notify();
-            return;
-        };
-        if !context.entry_indices.contains_key(&path) {
-            self.set_playback_status("Similarity anchor is no longer in the catalog");
-            cx.notify();
-            return;
-        }
-        let Some(anchor) = path.to_str().map(str::to_owned) else {
-            self.set_playback_status("Similarity unavailable for this pathname");
-            cx.notify();
-            return;
-        };
-        // Inspect at most 65 cached visible rows; no full-source pass or filesystem work.
-        let candidates = self
-            .view_model
-            .rows()
-            .iter()
-            .take(65)
-            .filter_map(|row| self.entries.get(row.entry_index))
-            .filter(|entry| entry.relative_path != path)
-            .take(64)
-            .map(|entry| entry.relative_path.to_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>();
-        let Some(candidates) = candidates else {
-            self.set_playback_status("Similarity unavailable for a visible pathname");
-            cx.notify();
-            return;
-        };
-        let Some(generation) = self.similarity_list.next_generation.checked_add(1) else {
-            self.set_playback_status("Similarity request generation exhausted");
-            cx.notify();
-            return;
-        };
-        self.similarity_list.next_generation = generation;
-        let Ok(request) = SourceSimilarityRequest::new(
-            context.source_id.clone(),
-            context.lifecycle_generation,
-            context.revision,
-            generation,
-            anchor,
-            &candidates,
-            aspect,
-        ) else {
-            self.set_playback_status("Similarity input exceeds supported limits");
-            cx.notify();
-            return;
-        };
-        let cancellation = SimilarityCancellation::new();
-        let mut projection = Projection {
-            binding: ViewBinding::capture(self).expect("captured catalog context"),
+    submit(browser, inputs, cx)
+}
+
+fn submit(browser: &mut Browser, inputs: Inputs, cx: &mut Context<Browser>) -> bool {
+    let state = &mut browser.similarity_list;
+    let Some(search) = state.active.as_mut() else {
+        return false;
+    };
+    search.attempt = None;
+    state.next_generation += 1;
+    let request = search
+        .relative_anchor
+        .to_str()
+        .ok_or(SimilarityDispatchFailure::InvalidInput)
+        .and_then(|anchor| {
+            SourceSimilarityRequest::new(
+                inputs.source_id.clone(),
+                inputs.lifecycle,
+                inputs.revision,
+                state.next_generation,
+                anchor.to_owned(),
+                inputs.entry_count,
+            )
+        });
+    let Ok(request) = request else {
+        search.failure = Some("This sample or source is outside the search limits".into());
+        search.answered = Some(inputs);
+        return true;
+    };
+    let cancellation = SimilarityCancellation::new();
+    let submitted = catalog::submit_catalog_command(
+        CatalogCommand::RequestSimilarity {
             request: request.clone(),
             cancellation: cancellation.clone(),
-            fence: None,
-            result: None,
-            status: "Finding similar samples…".into(),
-            terminal: false,
-        };
-        if !projection.is_current(self) {
-            self.set_playback_status("Similarity source is stale");
-            cx.notify();
-            return;
-        }
-        match catalog::submit_catalog_command(
-            CatalogCommand::RequestSimilarity {
+        },
+        cx,
+    );
+    match submitted {
+        Ok(()) => {
+            search.attempt = Some(Attempt {
                 request,
                 cancellation,
-            },
-            cx,
-        ) {
-            Ok(()) => {
-                self.start_source_registry_poll(cx);
-            }
-            Err(error) => {
-                projection.status = format!("Similarity unavailable: {error}");
-                projection.terminal = true;
-            }
+                inputs,
+                retry_at: Instant::now() + ANSWER_TIMEOUT,
+            });
+            false
         }
-        self.similarity_list.active = Some(projection);
-        cx.notify();
+        // The next poll asks again.
+        Err(CatalogSubmitError::Full | CatalogSubmitError::NotReady) => false,
+        Err(error) => {
+            search.failure = Some(format!("The catalog is unavailable: {error}").into());
+            search.answered = Some(inputs);
+            true
+        }
     }
 }
-/// Discard changed contexts before any cached row can be rendered.
-pub(super) fn invalidate_if_stale(browser: &mut Browser) {
-    if browser
-        .similarity_list
-        .active
-        .as_ref()
-        .is_some_and(|p| !p.is_current(browser))
-    {
-        browser.similarity_list.cancel();
-        browser.set_playback_status("Similarity results are stale; choose the anchor again");
-    }
-}
-/// Consume exact-current events; successful rows always retain physical publication custody.
+
+/// Install the answer to the current request and ignore every other one.
 pub(super) fn apply_catalog_event(
     browser: &mut Browser,
-    event: &mut CatalogEvent,
-    fence: Option<SourcePublicationFence>,
+    event: &CatalogEvent,
     cx: &mut Context<Browser>,
 ) -> bool {
     let CatalogEvent::SimilarityCompleted {
-        request,
-        cancellation,
-        result,
+        request, result, ..
     } = event
     else {
         return false;
     };
-    invalidate_if_stale(browser);
-    let Some(projection) = browser.similarity_list.active.as_mut() else {
+    let Some(search) = browser.similarity_list.active.as_ref() else {
         return true;
     };
-    if projection.terminal || projection.request != *request || cancellation.is_cancelled() {
+    let current = Inputs::current(browser, &search.relative_anchor);
+    let Some(search) = browser.similarity_list.active.as_mut() else {
+        return true;
+    };
+    let Some(attempt) = search
+        .attempt
+        .take_if(|attempt| attempt.request == *request)
+    else {
+        return true;
+    };
+    // Scores are positional, so they may only meet the file list they were computed for.
+    let same_files = current.as_ref().is_some_and(|inputs| {
+        inputs.source_id == attempt.inputs.source_id
+            && inputs.lifecycle == attempt.inputs.lifecycle
+            && inputs.revision == attempt.inputs.revision
+            && inputs.entry_count == attempt.inputs.entry_count
+    });
+    if !same_files {
         return true;
     }
     match result {
-        Ok(rows)
-            if fence.as_ref().is_some_and(SourcePublicationFence::is_live)
-                && projection.accepts_result(rows) =>
-        {
-            // Move the bounded immutable result; no payload or SQL reads on GPUI.
-            let Ok(result) = std::mem::replace(
-                result,
-                Err(yield_session::SimilarityDispatchFailure::Cancelled),
-            ) else {
-                unreachable!()
-            };
-            projection.status = format!("{} candidates · current visible set", result.rows().len());
-            projection.result = Some(result);
-            projection.fence = fence;
+        Ok(scores) => {
+            let is_first = search.levels.is_empty();
+            search.levels = scores
+                .iter()
+                .map(|scores| scores.map(|score| score.map(level)))
+                .collect();
+            search.answered = Some(attempt.inputs.clone());
+            search.failure = None;
+            browser.rank_by_similarity(cx);
+            if is_first {
+                browser
+                    .list_scroll_handle
+                    .scroll_to_item(0, ScrollStrategy::Top);
+            }
         }
-        Ok(_) => {
-            return true;
+        Err(SimilarityDispatchFailure::StaleSource | SimilarityDispatchFailure::Cancelled) => {
+            let mut attempt = attempt;
+            attempt.retry_at = Instant::now() + STALE_RETRY;
+            search.attempt = Some(attempt);
         }
         Err(error) => {
-            projection.status = format!("Similarity unavailable: {}", failure_message(*error));
+            search.failure = Some(failure_message(*error, attempt.inputs.anchor).into());
+            search.answered = Some(attempt.inputs.clone());
+            // Results for earlier content of this sample no longer describe it.
+            search.levels.clear();
+            browser.show_ordinary_list(cx);
         }
     }
-    projection.terminal = true;
     cx.notify();
     true
 }
-struct AnchorTarget {
-    binding: Option<ViewBinding>,
-    path: PathBuf,
-    index: usize,
-}
-impl AnchorTarget {
-    fn capture(browser: &Browser, path: &std::path::Path, index: usize) -> Self {
-        Self {
-            binding: ViewBinding::capture(browser),
-            path: path.to_path_buf(),
-            index,
-        }
+
+fn failure_message(
+    error: SimilarityDispatchFailure,
+    anchor: Option<SamplePreparation>,
+) -> &'static str {
+    match error {
+        SimilarityDispatchFailure::AnchorUnavailable => match anchor {
+            None | Some(SamplePreparation::Pending) => {
+                "This sample is still being prepared. Results will appear when it is ready."
+            }
+            settled => sample_preparation::problem(settled)
+                .unwrap_or("This sample's similarity data could not be read"),
+        },
+        _ => "Similarity data could not be read",
     }
-    fn activate(&self, browser: &mut Browser, cx: &mut Context<Browser>) {
-        if self.binding.as_ref().is_some_and(|binding| {
-            binding.is_current(browser)
-                && binding.context.entry_indices.get(&self.path).copied() == Some(self.index)
-                && browser
-                    .entries
-                    .get(self.index)
-                    .is_some_and(|entry| entry.relative_path == self.path)
-        }) {
-            browser.toggle_similarity_anchor(self.path.clone(), cx);
-        } else {
-            browser.set_playback_status("Similarity anchor is stale; refresh the catalog");
+}
+
+impl Browser {
+    /// Start a search from one sample, or end it when that sample is already the reference.
+    pub(super) fn toggle_similarity_anchor(
+        &mut self,
+        relative_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .similarity_list
+            .active
+            .as_ref()
+            .is_some_and(|search| search.relative_anchor == relative_path)
+        {
+            self.close_similarity(cx);
+            return;
+        }
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.relative_path == relative_path)
+        else {
+            self.set_playback_status("This sample is no longer in the source");
             cx.notify();
+            return;
+        };
+        self.similarity_list.active = Some(Search {
+            anchor: entry.path.clone(),
+            relative_anchor: relative_path,
+            attempt: None,
+            answered: None,
+            levels: Vec::new(),
+            failure: None,
+        });
+        // An earlier sample's ranking must not appear under this one.
+        self.show_ordinary_list(cx);
+        poll(self, cx);
+        self.start_source_registry_poll(cx);
+        cx.notify();
+    }
+
+    fn close_similarity(&mut self, cx: &mut Context<Self>) {
+        self.similarity_list.active = None;
+        self.show_ordinary_list(cx);
+        cx.notify();
+    }
+
+    fn show_ordinary_list(&mut self, cx: &mut Context<Self>) {
+        if self.view_model.is_similarity_active() {
+            self.reorder_samples(cx, |view| {
+                view.view_model.clear_similarity(&view.entries);
+            });
         }
     }
+
+    fn rank_by_similarity(&mut self, cx: &mut Context<Self>) {
+        self.reorder_samples(cx, |view| {
+            let state = &view.similarity_list;
+            if let Some(search) = state.active.as_ref() {
+                let scores = search
+                    .levels
+                    .iter()
+                    .map(|levels| ranking(&state.aspects, levels))
+                    .collect();
+                view.view_model
+                    .set_similarity(&view.entries, &search.anchor, scores);
+            }
+        });
+    }
+
+    /// Change the list order while keeping the focused sample focused.
+    fn reorder_samples(&mut self, cx: &mut Context<Self>, reorder: impl FnOnce(&mut Self)) {
+        self.invalidate_file_handoff();
+        let focused = self.browser_focus_id();
+        let position = self.selected_visible_position();
+        self.reset_browser_focus_state();
+        self.context_menu = None;
+        reorder(self);
+        self.reconcile_selection();
+        self.restore_explicit_projection_focus(focused, position, cx);
+    }
+
+    fn change_similarity_aspect(
+        &mut self,
+        index: usize,
+        change: impl FnOnce(&mut AspectControl),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.similarity_list.aspects[index]);
+        // Before the first results there is nothing to reorder; they will use the new choice.
+        if self.view_model.is_similarity_active() {
+            self.rank_by_similarity(cx);
+        }
+        cx.notify();
+    }
 }
-/// Leading row anchor control keeps pointer activation separate from row selection.
+
+/// Leading icon that makes one row the similarity reference, separate from row selection.
 pub(super) fn anchor_button(
     browser: &Browser,
-    path: &std::path::Path,
+    entry: &AudioFile,
     index: usize,
+    theme: &Theme,
     cx: &mut Context<Browser>,
 ) -> AnyElement {
-    let active = browser
+    let is_anchor = browser
         .similarity_list
         .active
         .as_ref()
-        .is_some_and(|p| p.is_current(browser) && Some(p.request.anchor()) == path.to_str());
-    let target = AnchorTarget::capture(browser, path, index);
+        .is_some_and(|search| search.anchor == entry.path);
+    let path = entry.path.clone();
     div()
-        .id(SharedString::from(format!(
-            "sample-similarity-anchor-{index}"
-        )))
+        .id(("sample-similarity-anchor", index))
         .debug_selector(move || format!("sample-similarity-anchor-{index}"))
         .flex_none()
         .w(px(20.))
         .cursor_pointer()
-        .child(if active { "●" } else { "○" })
+        .when(is_anchor, |icon| {
+            icon.text_color(color(theme.colors.accent))
+        })
+        .tooltip(tooltip(
+            if is_anchor {
+                "Close the similarity search"
+            } else {
+                "Find similar samples"
+            }
+            .into(),
+        ))
+        .child(if is_anchor { "●" } else { "○" })
         .on_click(cx.listener(move |view, _, _, cx| {
             cx.stop_propagation();
-            target.activate(view, cx);
+            // The list may have been replaced since this row was drawn.
+            if let Some(entry) = view.entries.get(index).filter(|entry| entry.path == path) {
+                view.toggle_similarity_anchor(entry.relative_path.clone(), cx);
+            }
         }))
         .into_any_element()
 }
-/// Render only bounded cached rows under the same cheap current-context check.
-pub(super) fn render(browser: &Browser, theme: &Theme, cx: &mut Context<Browser>) -> AnyElement {
-    let Some(projection) = browser
+
+/// One vertical bar per aspect: full when identical, empty when nothing is shared.
+pub(super) fn bars_cell(browser: &Browser, index: usize, width: f32, theme: &Theme) -> AnyElement {
+    let levels = browser
         .similarity_list
         .active
         .as_ref()
-        .filter(|p| p.is_current(browser))
-    else {
-        return div().into_any_element();
+        .and_then(|search| search.levels.get(index).copied())
+        .unwrap_or_default();
+    let height = (theme.spacing.row_height - 6.0).max(4.0);
+    let description = ASPECTS
+        .iter()
+        .zip(levels)
+        .map(|((_, name, _), level)| match level {
+            Some(level) => format!("{name} {:.0}%", level * 100.0),
+            None => format!("{name} –"),
+        })
+        .collect::<Vec<_>>()
+        .join("  ");
+    div()
+        .id(("sample-similarity-bars", index))
+        .debug_selector(move || format!("sample-similarity-bars-{index}"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(3.))
+        .w(px(width))
+        .h_full()
+        .overflow_hidden()
+        .pl(px(theme.spacing.control_gap))
+        .tooltip(tooltip(description.into()))
+        .children(
+            browser
+                .similarity_list
+                .aspects
+                .iter()
+                .zip(levels)
+                .enumerate()
+                .map(|(aspect, (control, level))| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .flex_none()
+                        .w(px(8.))
+                        .h(px(height))
+                        .bg(color(theme.colors.border))
+                        // Aspects that do not affect the order stay readable but step back.
+                        .when(!control.enabled, |bar| bar.opacity(0.35))
+                        .child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("sample-similarity-bar-{index}-{aspect}")
+                                })
+                                .w_full()
+                                .h(px(height * level.unwrap_or(0.0)))
+                                .bg(color(theme.colors.similarity_aspects[aspect])),
+                        )
+                }),
+        )
+        .into_any_element()
+}
+
+/// Strip above the column headers: the reference sample, aspect controls and a close button.
+pub(super) fn render_bar(
+    browser: &Browser,
+    theme: &Theme,
+    cx: &mut Context<Browser>,
+) -> Option<AnyElement> {
+    let search = browser.similarity_list.active.as_ref()?;
+    let name = search.anchor.file_name()?.to_string_lossy().into_owned();
+    let status = if let Some(failure) = &search.failure {
+        failure.clone()
+    } else if search.levels.is_empty() {
+        "Finding similar samples…".into()
+    } else if search
+        .answered
+        .as_ref()
+        .is_some_and(|inputs| inputs.source_is_preparing)
+    {
+        "More results will appear when this source is fully prepared".into()
+    } else {
+        SharedString::default()
     };
-    let generation = projection.request.generation();
-    let anchor = projection.request.anchor().to_owned();
-    let mut panel = div()
-        .id("sample-similarity-panel")
-        .absolute()
-        .top(px(70.))
-        .right(px(20.))
-        .w(px(440.))
-        .max_h(px(520.))
-        .overflow_y_scroll()
-        .occlude()
-        .p(px(12.))
-        .bg(crate::theme::color(theme.colors.surface_raised))
-        .text_color(crate::theme::color(theme.colors.text_primary))
+    // One line that scrolls sideways, so narrow windows and large text keep room for samples.
+    let mut content = div()
+        .id("sample-similarity-bar-content")
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(theme.spacing.control_gap))
+        .overflow_x_scroll()
+        .whitespace_nowrap()
+        .child(div().flex_none().child("Similar to"))
         .child(
             div()
+                .flex_none()
+                .max_w(px(280.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color(theme.colors.text_primary))
+                .child(name),
+        );
+    for (index, (_, name, help)) in ASPECTS.into_iter().enumerate() {
+        content = content.child(aspect_control(browser, index, name, help, theme, cx));
+    }
+    let close = div()
+        .id("sample-similarity-close")
+        .debug_selector(|| "sample-similarity-close".into())
+        .flex_none()
+        .px(px(4.))
+        .cursor_pointer()
+        .tooltip(tooltip("Close the similarity search".into()))
+        .child("✕")
+        .on_click(cx.listener(|view, _, _, cx| view.close_similarity(cx)));
+    let bar = div()
+        .debug_selector(|| "sample-similarity-bar".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(theme.spacing.control_gap))
+        .w_full()
+        .min_w_0()
+        .px(px(theme.spacing.row_padding_x))
+        .py(px(3.))
+        .bg(color(theme.colors.surface_raised))
+        .border_b(px(theme.spacing.border_width))
+        .border_color(color(theme.colors.border))
+        .text_size(px(theme.typography.small_size))
+        .text_color(color(theme.colors.text_muted))
+        .child(content.child(div().flex_none().child(status)))
+        .child(close);
+    Some(bar.into_any_element())
+}
+
+fn aspect_control(
+    browser: &Browser,
+    index: usize,
+    name: &'static str,
+    help: &'static str,
+    theme: &Theme,
+    cx: &mut Context<Browser>,
+) -> impl IntoElement + use<> {
+    let control = browser.similarity_list.aspects[index];
+    let step = |label: &'static str, sign: &'static str, delta: f32| {
+        div()
+            .id((label, index))
+            .debug_selector(move || format!("sample-similarity-weight-{label}-{index}"))
+            .px(px(3.))
+            .cursor_pointer()
+            .child(sign)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let change = |control: &mut AspectControl| {
+                    control.weight = (control.weight + delta).clamp(0.0, 1.0);
+                };
+                view.change_similarity_aspect(index, change, cx);
+            }))
+    };
+    let decrease = step("minus", "−", -WEIGHT_STEP);
+    let increase = step("plus", "+", WEIGHT_STEP);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(4.))
+        .border(px(theme.spacing.border_width))
+        .border_color(color(theme.colors.border))
+        .when(!control.enabled, |chip| chip.opacity(0.5))
+        .child(
+            div()
+                .id(("sample-similarity-enable", index))
+                .debug_selector(move || format!("sample-similarity-enable-{index}"))
                 .flex()
-                .justify_between()
-                .child(format!("Similar samples · {}", label(&anchor)))
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .tooltip(tooltip(
+                    format!("{help}. Click to include or exclude it from the ranking.").into(),
+                ))
                 .child(
                     div()
-                        .id("sample-similarity-close")
-                        .debug_selector(|| "sample-similarity-close".into())
-                        .cursor_pointer()
-                        .child("Close")
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if control_is_current(view, generation) {
-                                view.similarity_list.cancel();
-                                cx.notify();
-                            }
-                        })),
-                ),
-        );
-    let mut controls = div().flex().gap(px(8.));
-    for (index, (aspect, name)) in ASPECTS.into_iter().enumerate() {
-        let path = PathBuf::from(&anchor);
-        controls = controls.child(
-            div()
-                .id(SharedString::from(format!(
-                    "sample-similarity-aspect-{index}"
-                )))
-                .debug_selector(move || format!("sample-similarity-aspect-{index}"))
-                .cursor_pointer()
-                .child(if aspect == projection.request.aspect() {
-                    format!("[{name}]")
-                } else {
-                    name.to_owned()
-                })
+                        .w(px(8.))
+                        .h(px(8.))
+                        .bg(color(theme.colors.similarity_aspects[index])),
+                )
+                .child(name)
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if control_is_current(view, generation) {
-                        view.request_similarity(path.clone(), aspect, cx);
-                    }
+                    let change = |control: &mut AspectControl| control.enabled = !control.enabled;
+                    view.change_similarity_aspect(index, change, cx);
                 })),
-        );
-    }
-    let enabled = browser.similarity_list.settings.weighting_enabled;
-    panel = panel.child(controls).child(
-        div()
-            .id("sample-similarity-weighting")
-            .debug_selector(|| "sample-similarity-weighting".into())
-            .cursor_pointer()
-            .child(if enabled {
-                "Aspect weighting: on"
-            } else {
-                "Aspect weighting: off"
-            })
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.set_similarity_aspect_weighting_enabled(!enabled, generation, cx)
-            })),
-    );
-    for (index, (aspect, name)) in ASPECTS.into_iter().enumerate() {
-        let control = browser.similarity_list.settings.controls[index];
-        let mut row = div()
-            .flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "sample-similarity-enable-{index}"
-                    )))
-                    .debug_selector(move || format!("sample-similarity-enable-{index}"))
-                    .cursor_pointer()
-                    .child(format!(
-                        "{} {name}",
-                        if control.enabled { "☑" } else { "☐" }
-                    ))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.set_similarity_aspect_enabled(aspect, !control.enabled, generation, cx)
-                    })),
-            )
-            .child(format!("{:.2}", control.weight));
-        for (label, delta) in [("minus", -0.25), ("plus", 0.25)] {
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "sample-similarity-weight-{label}-{index}"
-                    )))
-                    .debug_selector(move || format!("sample-similarity-weight-{label}-{index}"))
-                    .cursor_pointer()
-                    .child(if delta < 0.0 { "−" } else { "+" })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.set_similarity_aspect_weight(
-                            aspect,
-                            control.weight + delta,
-                            generation,
-                            cx,
-                        )
-                    })),
-            );
-        }
-        panel = panel.child(row);
-    }
-    panel = panel
-        .child(if enabled {
-            "Rank by weighted aspects"
-        } else {
-            "Rank by Overall"
-        })
-        .child(projection.status.clone());
-    if let Some(result) = &projection.result {
-        let rows = ranked_rows(&browser.similarity_list.settings, result);
-        for (index, (row, value)) in rows.iter().enumerate() {
-            let score = value.map_or_else(|| "Unavailable".into(), |score| format!("{score:.3}"));
-            panel = panel.child(
-                div()
-                    .id(SharedString::from(format!("sample-similarity-row-{index}")))
-                    .debug_selector(move || format!("sample-similarity-row-{index}"))
-                    .flex()
-                    .justify_between()
-                    .child(label(row.target().relative_path.as_deref().unwrap_or("")))
-                    .child(score),
-            );
-        }
-    }
-    panel.into_any_element()
-}
-fn ranked_rows<'a>(
-    settings: &AspectSettings,
-    result: &'a SourceSimilarityResult,
-) -> Vec<(&'a SourceSimilarityRow, Option<f32>)> {
-    // At most64 borrowed rows; preserve immutable owner result and its publication custody.
-    let mut rows = result
-        .rows()
-        .iter()
-        .map(|row| (row, settings.effective_score(row.aspect_scores())))
-        .collect::<Vec<_>>();
-    rows.sort_by(|(a, sa), (b, sb)| match (sa, sb) {
-        (Some(a_score), Some(b_score)) => b_score
-            .total_cmp(a_score)
-            .then_with(|| a.target().relative_path.cmp(&b.target().relative_path)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.target().relative_path.cmp(&b.target().relative_path),
-    });
-    rows
-}
-fn control_is_current(browser: &Browser, generation: u64) -> bool {
-    browser
-        .similarity_list
-        .active
-        .as_ref()
-        .is_some_and(|p| p.request.generation() == generation && p.is_current(browser))
-}
-fn filter_enablement(browser: &Browser) -> [bool; 3] {
-    use yield_core::BrowserFilterFamily::{Name, PlaybackType, Rating};
-    [Name, Rating, PlaybackType].map(|family| browser.view_model.filter_family_enabled(family))
-}
-fn failure_message(error: yield_session::SimilarityDispatchFailure) -> &'static str {
-    use yield_session::SimilarityDispatchFailure::*;
-    match error {
-        InvalidInput => "input exceeds supported limits",
-        StaleSource => "the source changed; choose the anchor again",
-        AnchorUnavailable => "analyze the anchor first",
-        IdentityUnavailable => "file identity could not be verified",
-        OwnerUnavailable => "current feature data could not be read",
-        Cancelled => "request cancelled",
-    }
-}
-fn label(path: &str) -> String {
-    path.chars().take(80).collect()
+        )
+        .child(decrease)
+        .child(format!("{:.0}%", control.weight * 100.0))
+        .child(increase)
 }
 
 #[cfg(test)]
 #[path = "similarity_list_tests.rs"]
 mod tests;
-#[cfg(test)]
-use yield_session::SimilarityCandidateOutcome;

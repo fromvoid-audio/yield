@@ -505,6 +505,7 @@ impl Browser {
         changed |= tag_filter::poll(self, cx);
         changed |= curation_queue::poll(self, cx);
         changed |= super::harvest_filter::poll(self, cx);
+        changed |= super::similarity_list::poll(self, cx);
         changed |= tag_library::poll(self, cx);
         changed |= self.poll_display_labels(cx);
         changed |= self.poll_file_drag();

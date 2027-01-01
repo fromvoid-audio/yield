@@ -1,8 +1,9 @@
 #[cfg(test)]
 mod fixtures {
     use super::super::*;
+    use crate::browser::catalog_metadata::CatalogMetadataContext;
     use gpui::TestAppContext;
-    use yield_library::sample_sources::reconciliation::RootIdentity;
+    use std::sync::Arc;
 
     fn install(browser: &mut Browser) {
         super::super::super::analysis::tests::install(
@@ -32,96 +33,6 @@ mod fixtures {
                 .collect(),
         );
         browser.catalog_metadata.install_projection(context);
-    }
-    #[gpui::test]
-    fn similarity_anchor_toggle_and_aspect_change_cancel_old_requests(cx: &mut TestAppContext) {
-        cx.set_global(crate::theme::ActiveTheme::default());
-        let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));
-        browser.update(cx, |view, cx| {
-            install(view);
-            view.toggle_similarity_anchor("anchor.wav".into(), cx);
-            let old = view.similarity_list.active.as_ref().unwrap();
-            assert!(old.terminal); // Actual missing session rejects admission.
-            assert!(old.result.is_none());
-            assert!(old.status.contains("unavailable"));
-            assert_eq!(old.request.candidates().len(), 2);
-            let cancellation = old.cancellation.clone();
-            let generation = old.request.generation();
-            view.request_similarity("anchor.wav".into(), SimilarityAspect::Timbre, cx);
-            assert!(cancellation.is_cancelled());
-            let current = view.similarity_list.active.as_ref().unwrap();
-            assert!(current.request.generation() > generation);
-            assert_eq!(current.request.aspect(), SimilarityAspect::Timbre);
-            let cancellation = current.cancellation.clone();
-            view.toggle_similarity_anchor("anchor.wav".into(), cx);
-            assert!(view.similarity_list.active.is_none());
-            assert!(cancellation.is_cancelled());
-        });
-    }
-    #[gpui::test]
-    fn similarity_rejects_source_query_revision_and_mapping_changes_before_render(
-        cx: &mut TestAppContext,
-    ) {
-        cx.set_global(crate::theme::ActiveTheme::default());
-        let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));
-        browser.update(cx, |view, cx| {
-            install(view);
-            let changes: [fn(&mut Browser); 8] = [
-                |v| {
-                    v.root = Some("/different".into());
-                },
-                |v| {
-                    v.catalog_activation.as_mut().unwrap().lifecycle_generation += 1;
-                },
-                |v| {
-                    v.catalog_next_generation += 1;
-                },
-                |v| {
-                    v.scan_generation += 1;
-                },
-                |v| {
-                    v.view_model.set_query(&v.entries, "same");
-                },
-                |v| {
-                    let mut c = v.catalog_metadata.context().unwrap();
-                    c.revision += 1;
-                    v.catalog_metadata.install_projection(c);
-                },
-                |v| {
-                    let mut c = v.catalog_metadata.context().unwrap();
-                    c.root_identity = RootIdentity::from_bytes(b"changed".to_vec());
-                    v.catalog_metadata.install_projection(c);
-                },
-                |v| {
-                    let mut c = v.catalog_metadata.context().unwrap();
-                    c.entry_indices = Arc::new((*c.entry_indices).clone());
-                    v.catalog_metadata.install_projection(c);
-                },
-            ];
-            for change in changes {
-                install(view);
-                view.request_similarity("anchor.wav".into(), SimilarityAspect::Spectrum, cx);
-                let token = view
-                    .similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .cancellation
-                    .clone();
-                change(view);
-                assert!(
-                    !view
-                        .similarity_list
-                        .active
-                        .as_ref()
-                        .unwrap()
-                        .is_current(view)
-                );
-                invalidate_if_stale(view);
-                assert!(view.similarity_list.active.is_none());
-                assert!(token.is_cancelled());
-            }
-        });
     }
     #[gpui::test]
     fn unprepared_samples_show_a_source_count_and_failed_ones_a_mark(cx: &mut TestAppContext) {
@@ -164,70 +75,19 @@ mod fixtures {
         assert_eq!(show(SamplePreparation::Failed), (false, 1));
         assert_eq!(show(SamplePreparation::Ready), (false, 0));
     }
-    #[gpui::test]
-    fn similarity_admission_is_bounded_to_visible_candidates(cx: &mut TestAppContext) {
-        cx.set_global(crate::theme::ActiveTheme::default());
-        let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));
-        browser.update(cx, |view, cx| {
-            install(view);
-            view.entries
-                .extend((0..2000).map(|i| yield_core::AudioFile {
-                    path: view.root.as_ref().unwrap().join(format!("{i}.wav")),
-                    relative_path: format!("{i}.wav").into(),
-                    byte_len: 1,
-                    duration_seconds: None,
-                    sample_rate: None,
-                    playback_type: None,
-                    curation: None,
-                }));
-            view.view_model.set_entries(&view.entries);
-            view.request_similarity("anchor.wav".into(), SimilarityAspect::Overall, cx);
-            assert_eq!(
-                view.similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .request
-                    .candidates()
-                    .len(),
-                64
-            );
-            view.similarity_list.cancel();
-            view.view_model.set_query(&view.entries, "same");
-            view.request_similarity("anchor.wav".into(), SimilarityAspect::Overall, cx);
-            assert_eq!(
-                view.similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .request
-                    .candidates(),
-                &["same.wav"]
-            );
-        });
-    }
     use super::super::super::{
         SourceSession, catalog::CatalogActivation, source_registry::SourceRegistryGlobal,
     };
     use std::time::{Duration, Instant};
     use yield_library::app_dirs::{ConfigBaseGuard, PersistenceProfileGuard, WritableProfileGuard};
     struct OwnerFixture {
-        guard: WritableProfileGuard,
+        _guard: WritableProfileGuard,
         _profile: PersistenceProfileGuard,
         _base: ConfigBaseGuard,
         root: tempfile::TempDir,
         _config: tempfile::TempDir,
     }
     fn owner() -> (
-        OwnerFixture,
-        yield_catalog::CatalogService,
-        yield_catalog::CatalogSnapshot,
-    ) {
-        owner_inputs(false)
-    }
-    fn owner_inputs(
-        weighted: bool,
-    ) -> (
         OwnerFixture,
         yield_catalog::CatalogService,
         yield_catalog::CatalogSnapshot,
@@ -255,14 +115,9 @@ mod fixtures {
         for i in 0..frames {
             wav.extend_from_slice(&(((i as f64 / 16.).sin() * 12000.) as i16).to_le_bytes());
         }
-        let names = if weighted {
-            vec!["anchor.wav", "same.wav", "missing.wav", "variant.wav"]
-        } else {
-            vec!["anchor.wav", "same.wav", "missing.wav"]
-        };
-        for name in names {
+        for name in ["anchor.wav", "same.wav", "missing.wav", "variant.wav"] {
             let mut payload = wav.clone();
-            if weighted && matches!(name, "same.wav" | "variant.wav") {
+            if matches!(name, "same.wav" | "variant.wav") {
                 for (index, chunk) in payload[44..].chunks_exact_mut(2).enumerate() {
                     let phase = index as f64 / if name == "same.wav" { 16.0 } else { 11.0 };
                     let sample = phase.sin() * if name == "same.wav" { 2000.0 } else { 12000.0 };
@@ -292,12 +147,10 @@ mod fixtures {
         }) else {
             panic!()
         };
-        let analyzed = if weighted {
-            vec!["anchor.wav", "same.wav", "variant.wav"]
-        } else {
-            vec!["anchor.wav", "same.wav"]
-        };
-        for (index, name) in analyzed.into_iter().enumerate() {
+        for (index, name) in ["anchor.wav", "same.wav", "variant.wav"]
+            .into_iter()
+            .enumerate()
+        {
             service
                 .submit(CatalogCommand::RequestFeatureAnalysis {
                     source_id: id.clone(),
@@ -331,7 +184,7 @@ mod fixtures {
         }
         (
             OwnerFixture {
-                guard,
+                _guard: guard,
                 _profile: profile,
                 _base: base,
                 root,
@@ -412,413 +265,227 @@ mod fixtures {
                 ),
             });
     }
-    struct Controls(gpui::Entity<Browser>);
-    impl gpui::Render for Controls {
-        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = crate::theme::active(cx).clone();
-            self.0.update(cx, |view, cx| {
-                div()
-                    .relative()
-                    .size_full()
-                    .child(anchor_button(
-                        view,
-                        std::path::Path::new("anchor.wav"),
-                        0,
-                        cx,
-                    ))
-                    .child(render(view, &theme, cx))
-            })
-        }
-    }
-    fn draw_controls(controls: &gpui::Entity<Controls>, cx: &mut gpui::VisualTestContext) {
-        cx.draw(
-            gpui::point(px(0.), px(0.)),
-            gpui::size(
-                gpui::AvailableSpace::Definite(px(600.)),
-                gpui::AvailableSpace::Definite(px(600.)),
-            ),
-            |_, _| controls.clone(),
-        );
-    }
-    fn next_delivery(
+    /// Run the browser's real poll against the real catalog until `done`.
+    fn wait_until(
+        browser: &gpui::Entity<Browser>,
         cx: &mut gpui::VisualTestContext,
-        _generation: u64,
-    ) -> yield_session::CatalogDelivery {
+        done: impl Fn(&Browser) -> bool,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let deliveries = cx.update(|_, app| {
-                let mut result = Vec::new();
-                app.global::<SourceRegistryGlobal>()
-                    .drain_catalog_deliveries(&mut result);
-                result
+            let is_done = browser.update(cx, |view, cx| {
+                view.poll_source_registry(cx);
+                done(view)
             });
-            if let Some(delivery) = deliveries.into_iter().next() {
-                return delivery;
+            if is_done {
+                break;
             }
-            assert!(Instant::now() < deadline, "UI owner delivery timeout");
-            std::thread::yield_now();
+            assert!(Instant::now() < deadline, "similarity never settled");
+            std::thread::sleep(Duration::from_millis(2));
         }
+        cx.run_until_parked();
     }
-    #[gpui::test]
-    fn actual_similarity_controls_admit_owner_scores_render_and_reject_late_aspects(
-        cx: &mut TestAppContext,
+    fn names(view: &Browser) -> Vec<String> {
+        view.view_model
+            .rows()
+            .iter()
+            .map(|row| {
+                let path = &view.entries[row.entry_index].relative_path;
+                path.to_string_lossy().into_owned()
+            })
+            .collect()
+    }
+    fn is_ranked(view: &Browser) -> bool {
+        view.view_model.is_similarity_active()
+    }
+    fn failure(view: &Browser) -> Option<SharedString> {
+        view.similarity_list.active.as_ref()?.failure.clone()
+    }
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (
+        OwnerFixture,
+        gpui::Entity<Browser>,
+        &'a mut gpui::VisualTestContext,
     ) {
         let (fixture, service, snapshot) = owner();
         cx.set_global(crate::theme::ActiveTheme::default());
         cx.set_global(SourceRegistryGlobal::for_catalog_fixture(service));
-        let (controls, cx) = cx.add_window_view(|_, cx| Controls(cx.new(|cx| Browser::new(cx))));
-        let browser = cx.update(|_, app| controls.read(app).0.clone());
-        browser.update(cx, |view, _| install_owned(view, &fixture, &snapshot));
-        draw_controls(&controls, cx);
-        let anchor = cx.debug_bounds("sample-similarity-anchor-0").unwrap();
-        cx.simulate_click(anchor.center(), gpui::Modifiers::none());
-        let (generation, token) = browser.read_with(cx, |view, _| {
-            let p = view.similarity_list.active.as_ref().unwrap();
-            assert!(!p.terminal);
-            (p.request.generation(), p.cancellation.clone())
-        });
-        let old_delivery = next_delivery(cx, generation);
-        draw_controls(&controls, cx);
-        let aspect = cx.debug_bounds("sample-similarity-aspect-1").unwrap();
-        cx.simulate_click(aspect.center(), gpui::Modifiers::none());
-        assert!(token.is_cancelled());
-        browser.update(cx, |view, cx| {
-            assert!(!view.apply_catalog_delivery(old_delivery, cx));
-        });
-        let generation = browser.read_with(cx, |view, _| {
-            view.similarity_list
-                .active
-                .as_ref()
-                .unwrap()
-                .request
-                .generation()
-        });
-        let delivery = next_delivery(cx, generation);
-        browser.update(cx, |view, cx| {
-            assert!(view.apply_catalog_delivery(delivery, cx));
-            let p = view.similarity_list.active.as_ref().unwrap();
-            assert!(p.terminal && p.is_current(view));
-            assert_eq!(p.request.aspect(), SimilarityAspect::Spectrum);
-            let result = p.result.as_ref().unwrap();
-            assert_eq!(result.rows().len(), 2);
-            assert!(result.rows().iter().any(
-                |r| matches!(r.outcome(), SimilarityCandidateOutcome::Scored(x) if *x > 0.99)
-            ));
-            assert!(
-                result
-                    .rows()
-                    .iter()
-                    .any(|r| matches!(r.outcome(), SimilarityCandidateOutcome::Unavailable))
-            );
-        });
-        draw_controls(&controls, cx);
-        assert!(cx.debug_bounds("sample-similarity-row-0").is_some());
-        assert!(cx.debug_bounds("sample-similarity-row-1").is_some());
-        browser.update(cx, |view, cx| {
-            view.view_model.set_query(&view.entries, "same");
-            cx.notify();
-        });
-        browser.read_with(cx, |view, _| {
-            assert!(
-                !view
-                    .similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .is_current(view)
-            );
-        });
-        // GPUI keeps debug bounds in its frame cache. A new window has no old selectors.
-        let (fresh_controls, fresh_cx) = cx.add_window_view(|_, _| Controls(browser.clone()));
-        draw_controls(&fresh_controls, fresh_cx);
-        assert!(fresh_cx.debug_bounds("sample-similarity-row-0").is_none());
-        fresh_cx.update(|_, app| {
-            app.update_global::<SourceRegistryGlobal, _>(|global, _| global.shutdown())
-        });
-        assert!(fixture.guard.profile_root().exists());
-    }
-    #[gpui::test]
-    fn similarity_requires_success_fence_and_hides_retired_owner_rows(cx: &mut TestAppContext) {
-        let (fixture, service, snapshot) = owner();
-        cx.set_global(crate::theme::ActiveTheme::default());
-        cx.set_global(SourceRegistryGlobal::for_catalog_fixture(service));
-        let (controls, cx) = cx.add_window_view(|_, cx| Controls(cx.new(|cx| Browser::new(cx))));
-        let browser = cx.update(|_, app| controls.read(app).0.clone());
+        let (browser, cx) = cx.add_window_view(|_, cx| Browser::new(cx));
+        cx.simulate_resize(gpui::size(px(1400.), px(900.)));
         browser.update(cx, |view, cx| {
             install_owned(view, &fixture, &snapshot);
-            view.request_similarity("missing.wav".into(), SimilarityAspect::Overall, cx);
+            cx.notify();
         });
-        let generation = browser.read_with(cx, |view, _| {
-            view.similarity_list
-                .active
-                .as_ref()
-                .unwrap()
-                .request
-                .generation()
-        });
-        let delivery = next_delivery(cx, generation);
-        browser.update(cx, |view, cx| {
-            assert!(view.apply_catalog_delivery(delivery, cx));
-            let p = view.similarity_list.active.as_ref().unwrap();
-            assert!(p.terminal && p.result.is_none() && p.fence.is_none());
-            assert!(p.status.contains("analyze the anchor"));
-            view.request_similarity("anchor.wav".into(), SimilarityAspect::Amplitude, cx);
-        });
-        let generation = browser.read_with(cx, |view, _| {
-            view.similarity_list
-                .active
-                .as_ref()
-                .unwrap()
-                .request
-                .generation()
-        });
-        let (mut event, fence) = next_delivery(cx, generation).into_parts_if_live().unwrap();
-        assert!(fence.as_ref().unwrap().is_live());
-        browser.update(cx, |view, cx| {
-            assert!(apply_catalog_event(view, &mut event, None, cx));
-            assert!(
-                view.similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .result
-                    .is_none()
-            );
-            assert!(apply_catalog_event(view, &mut event, fence, cx));
-            assert!(
-                view.similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .result
-                    .is_some()
-            );
-        });
-        draw_controls(&controls, cx);
-        assert!(cx.debug_bounds("sample-similarity-row-0").is_some());
+        cx.run_until_parked();
+        (fixture, browser, cx)
+    }
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let target = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(target.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    fn shutdown(cx: &mut gpui::VisualTestContext) {
         cx.update(|_, app| {
-            app.update_global::<SourceRegistryGlobal, _>(|global, _| global.shutdown())
-        });
-        browser.read_with(cx, |view, _| {
-            let p = view.similarity_list.active.as_ref().unwrap();
-            assert!(!p.fence.as_ref().unwrap().is_live());
-            assert!(!p.is_current(view));
-        });
-        let (fresh_controls, fresh_cx) = cx.add_window_view(|_, _| Controls(browser.clone()));
-        draw_controls(&fresh_controls, fresh_cx);
-        assert!(fresh_cx.debug_bounds("sample-similarity-row-0").is_none());
-        browser.update(fresh_cx, |view, _| {
-            invalidate_if_stale(view);
-            assert!(view.similarity_list.active.is_none());
+            app.update_global::<SourceRegistryGlobal, _>(|global, _| global.shutdown());
         });
     }
+
     #[gpui::test]
-    fn captured_anchor_target_cannot_retarget_same_path_in_a_replaced_source(
-        cx: &mut TestAppContext,
-    ) {
-        cx.set_global(crate::theme::ActiveTheme::default());
-        let (controls, cx) = cx.add_window_view(|_, cx| Controls(cx.new(|cx| Browser::new(cx))));
-        let browser = cx.update(|_, app| controls.read(app).0.clone());
-        browser.update(cx, |view, _| install(view));
-        draw_controls(&controls, cx);
-        let target = browser.read_with(cx, |view, _| {
-            AnchorTarget::capture(view, std::path::Path::new("anchor.wav"), 0)
-        });
-        browser.update(cx, |view, _| {
-            let other = yield_library::sample_sources::SourceId::from_string("replacement-source");
-            view.source_sessions[0].source_id = Some(other.clone());
-            view.catalog_activation.as_mut().unwrap().source_id = other.clone();
-            let mut context = view.catalog_metadata.context().unwrap();
-            context.source_id = other;
-            view.catalog_metadata.install_projection(context);
-        });
-        // Inject the target captured by the prior frame into the actual activation handler.
-        browser.update(cx, |view, cx| target.activate(view, cx));
+    fn the_icon_pins_its_sample_and_ranks_the_others_with_aspect_bars(cx: &mut TestAppContext) {
+        let (_fixture, browser, cx) = open(cx);
+        let before = browser.read_with(cx, |view, _| names(view));
+        assert_eq!(
+            before,
+            ["anchor.wav", "missing.wav", "same.wav", "variant.wav"]
+        );
+        // Pin the last row, so that reaching the top is the search's doing.
+        click(cx, "sample-similarity-anchor-3");
+        wait_until(&browser, cx, is_ranked);
+
         browser.read_with(cx, |view, _| {
-            assert!(view.similarity_list.active.is_none());
-            assert_eq!(view.similarity_list.next_generation, 0);
-            assert_eq!(view.selected, None);
+            let ranked = names(view);
+            assert_eq!(ranked.len(), 3, "the unprepared sample has no rank");
+            assert_eq!(ranked[0], "variant.wav");
+            let scores = view.similarity_list.active.as_ref().unwrap();
+            let score = |name: &str| {
+                let index = before.iter().position(|entry| entry == name).unwrap();
+                ranking(&view.similarity_list.aspects, &scores.levels[index]).unwrap()
+            };
+            assert!(score(&ranked[1]) >= score(&ranked[2]));
         });
-    }
-    #[test]
-    fn weighting_reference_fallback_available_weights_and_nonfinite_inputs() {
-        let mut settings = AspectSettings::default();
-        let scores = [Some(0.9), Some(0.2), None, Some(-0.4), Some(f32::NAN)];
-        assert_eq!(settings.effective_score(&scores), Some(0.9));
-        settings.weighting_enabled = true;
-        settings.controls[0].enabled = false;
-        settings.controls[1].weight = 0.5;
-        settings.controls[3].weight = 0.25;
-        assert!((settings.effective_score(&scores).unwrap() - 0.0).abs() < 1e-6);
-        for c in &mut settings.controls {
-            c.enabled = false;
-        }
-        assert_eq!(settings.effective_score(&scores), Some(0.9));
-        for c in &mut settings.controls {
-            c.enabled = true;
-            c.weight = 0.0;
-        }
-        assert_eq!(settings.effective_score(&scores), Some(0.9));
-        assert_eq!(settings.effective_score(&[None; 5]), None);
-        assert_eq!(settings.effective_score(&[Some(f32::INFINITY); 5]), None);
-        for c in &mut settings.controls {
-            c.weight = f32::EPSILON;
-        }
-        assert_eq!(settings.effective_score(&scores), Some(0.9));
-        settings.weighting_enabled = false;
-        assert_eq!(settings.effective_score(&[Some(2.0); 5]), Some(1.0));
-        settings.weighting_enabled = true;
-        settings.controls[1].weight = 1.0;
-        let clipped = [Some(2.0), Some(-2.0), None, None, None];
-        assert_eq!(settings.effective_score(&clipped), Some(-1.0));
-        assert_eq!(normalized_weight(f32::NAN), 1.0);
-        assert_eq!(normalized_weight(f32::NEG_INFINITY), 1.0);
-        assert_eq!(normalized_weight(-2.0), 0.0);
-        assert_eq!(normalized_weight(3.0), 1.0);
-    }
-    fn weighting_controls_actual(cx: &mut TestAppContext, stale: bool) {
-        let _runtime = yield_library::test_runtime::TestRuntimeGuard::acquire();
-        let (fixture, service, snapshot) = owner_inputs(true);
-        cx.set_global(crate::theme::ActiveTheme::default());
-        cx.set_global(SourceRegistryGlobal::for_catalog_fixture(service));
-        let (controls, cx) = cx.add_window_view(|_, cx| Controls(cx.new(|cx| Browser::new(cx))));
-        let browser = cx.update(|_, app| controls.read(app).0.clone());
-        browser.update(cx, |v, cx| {
-            install_owned(v, &fixture, &snapshot);
-            v.preferences_task.take();
-            v.source_registry_task.take();
-            v.request_similarity("anchor.wav".into(), SimilarityAspect::Overall, cx);
-            v.source_registry_task.take();
-        });
-        let generation = browser.read_with(cx, |v, _| {
-            v.similarity_list
-                .active
-                .as_ref()
+        // Bars belong to entries: 3 is the pinned sample itself and is full.
+        let full = f32::from(
+            cx.debug_bounds("sample-similarity-bar-3-0")
                 .unwrap()
-                .request
-                .generation()
+                .size
+                .height,
+        );
+        let other = f32::from(
+            cx.debug_bounds("sample-similarity-bar-0-0")
+                .unwrap()
+                .size
+                .height,
+        );
+        assert!((full - 16.0).abs() < 0.1, "{full}");
+        assert!(other < full, "{other}");
+        assert!(cx.debug_bounds("sample-similarity-bar").is_some());
+
+        // Column sorting would break the ranking, and a name filter narrows it.
+        browser.update(cx, |view, cx| {
+            let ranked = names(view);
+            view.toggle_sort(yield_core::SortColumn::Size, cx);
+            assert_eq!(names(view), ranked);
+            view.view_model.set_query(&view.entries, "same");
+            assert_eq!(names(view), ["variant.wav", "same.wav"]);
+            view.view_model.set_query(&view.entries, "");
         });
-        let delivery = next_delivery(cx, generation);
-        browser.update(cx, |v, cx| assert!(v.apply_catalog_delivery(delivery, cx)));
-        let original = browser.read_with(cx, |v, _| {
-            let p = v.similarity_list.active.as_ref().unwrap();
-            let result = p.result.as_ref().unwrap();
-            assert_eq!(result.rows().len(), 3);
-            assert_eq!(
-                result
-                    .rows()
-                    .iter()
-                    .filter(|r| r.aspect_score(SimilarityAspect::Overall).is_some())
-                    .count(),
-                2
-            );
-            result.rows().as_ptr() as usize
+        click(cx, "sample-similarity-close");
+        browser.read_with(cx, |view, _| {
+            assert!(view.similarity_list.active.is_none());
+            assert_eq!(names(view), before);
         });
-        let click = |id: &'static str, cx: &mut gpui::VisualTestContext| {
-            draw_controls(&controls, cx);
-            let bounds = cx.debug_bounds(id).unwrap();
-            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        shutdown(cx);
+    }
+
+    #[gpui::test]
+    fn an_unprepared_reference_explains_itself_and_recovers(cx: &mut TestAppContext) {
+        use yield_session::SamplePreparationUpdate;
+        let (_fixture, browser, cx) = open(cx);
+        let report = |view: &mut Browser, state, cx: &mut Context<Browser>| {
+            let activation = view.catalog_activation.as_ref().unwrap();
+            let update = SamplePreparationUpdate {
+                source_id: activation.source_id.clone(),
+                lifecycle_generation: activation.lifecycle_generation,
+                replaces_all: true,
+                changes: vec![("missing.wav".into(), state)],
+                ready: 0,
+                total: 1,
+            };
+            view.apply_catalog_event(CatalogEvent::SamplePreparation(update), cx);
         };
-        if stale {
-            draw_controls(&controls, cx);
-            let bounds = cx.debug_bounds("sample-similarity-weighting").unwrap();
-            browser.update(cx, |v, _| {
-                v.catalog_activation.as_mut().unwrap().lifecycle_generation += 1;
-            });
-            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-            browser.update(cx, |v, cx| {
-                v.set_similarity_aspect_weighting_enabled(true, generation, cx);
-                v.set_similarity_aspect_enabled(SimilarityAspect::Spectrum, false, generation, cx);
-                v.set_similarity_aspect_weight(SimilarityAspect::Spectrum, 0.0, generation, cx);
-                assert!(!v.similarity_list.settings.weighting_enabled);
-                assert!(v.similarity_list.settings.controls[1].enabled);
-                assert_eq!(v.similarity_list.settings.controls[1].weight, 1.0);
-                invalidate_if_stale(v);
-                assert!(v.similarity_list.active.is_none());
-            });
-        } else {
-            click("sample-similarity-weighting", cx);
-            browser.read_with(cx, |v, _| {
-                assert!(v.similarity_list.settings.weighting_enabled)
-            });
-            for id in [
-                "sample-similarity-enable-0",
-                "sample-similarity-enable-2",
-                "sample-similarity-enable-3",
-                "sample-similarity-enable-4",
-            ] {
-                click(id, cx);
-            }
-            click("sample-similarity-weight-minus-1", cx);
-            browser.read_with(cx, |v, _| {
-                let settings = &v.similarity_list.settings;
-                assert_eq!(settings.controls[1].weight, 0.75);
-                let p = v.similarity_list.active.as_ref().unwrap();
-                let result = p.result.as_ref().unwrap();
-                let rows = ranked_rows(settings, result);
-                for (row, score) in &rows {
-                    assert_eq!(*score, row.aspect_score(SimilarityAspect::Spectrum));
-                }
-                for pair in rows.windows(2) {
-                    if let (Some(a), Some(b)) = (pair[0].1, pair[1].1) {
-                        assert!(a >= b);
-                    }
-                }
-                assert_eq!(
-                    rows.last().unwrap().0.target().relative_path.as_deref(),
-                    Some("missing.wav")
-                );
-                assert!(
-                    rows.iter()
-                        .any(|(row, score)| *score != row.aspect_score(SimilarityAspect::Overall)),
-                    "real descriptor weights must change displayed scores"
-                );
-                assert_eq!(result.rows().as_ptr() as usize, original);
-                assert_eq!(p.request.generation(), generation);
-                assert!(!p.cancellation.is_cancelled());
-            });
-            for _ in 0..3 {
-                click("sample-similarity-weight-minus-1", cx);
-            }
-            browser.read_with(cx, |v, _| {
-                let settings = &v.similarity_list.settings;
-                assert_eq!(settings.controls[1].weight, 0.0);
-                let result = v
-                    .similarity_list
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .result
-                    .as_ref()
-                    .unwrap();
-                for (row, score) in ranked_rows(settings, result) {
-                    assert_eq!(score, row.aspect_score(SimilarityAspect::Overall));
-                }
-            });
-            click("sample-similarity-enable-1", cx); // all disabled, fallback
-            click("sample-similarity-weighting", cx); // master disabled, raw Overall
-            click("sample-similarity-weight-plus-1", cx);
-            browser.update(cx, |v, cx| {
-                assert!(!v.similarity_list.settings.weighting_enabled);
-                v.set_similarity_aspect_weight(
-                    SimilarityAspect::Spectrum,
-                    f32::NAN,
-                    generation,
-                    cx,
-                );
-                assert_eq!(v.similarity_list.settings.controls[1].weight, 1.0);
-            });
-            draw_controls(&controls, cx);
-            assert!(cx.debug_bounds("sample-similarity-row-2").is_some());
-        }
-        cx.update(|_, app| app.update_global::<SourceRegistryGlobal, _>(|g, _| g.shutdown()));
+        browser.update(cx, |view, cx| {
+            report(view, SamplePreparation::Pending, cx);
+            view.toggle_similarity_anchor("missing.wav".into(), cx);
+        });
+        wait_until(&browser, cx, |view| failure(view).is_some());
+        browser.update(cx, |view, cx| {
+            assert!(failure(view).unwrap().contains("still being prepared"));
+            assert_eq!(names(view).len(), 4, "the ordinary list stays usable");
+            let context = view.catalog_metadata.context().unwrap();
+            let analysis = CatalogCommand::RequestFeatureAnalysis {
+                source_id: context.source_id,
+                lifecycle_generation: context.lifecycle_generation,
+                expected_revision: context.revision,
+                request_id: 90,
+                relative_path: "missing.wav".into(),
+                cancellation: yield_session::FeatureAnalysisCancellation::new(),
+            };
+            catalog::submit_catalog_command(analysis, cx).unwrap();
+            // The catalog handles this search after the analysis above, as it would after
+            // announcing that the sample is ready.
+            report(view, SamplePreparation::Ready, cx);
+        });
+        wait_until(&browser, cx, |view| {
+            is_ranked(view) || failure(view).is_some_and(|text| !text.contains("prepared"))
+        });
+        browser.read_with(cx, |view, _| {
+            assert_eq!(failure(view), None);
+            assert_eq!(names(view)[0], "missing.wav");
+            assert_eq!(names(view).len(), 4);
+        });
+        shutdown(cx);
     }
+
     #[gpui::test]
-    fn actual_weighting_enable_weight_master_controls_reuse_owner_result(cx: &mut TestAppContext) {
-        weighting_controls_actual(cx, false);
+    fn a_catalog_update_repeats_the_search_without_dropping_the_ranking(cx: &mut TestAppContext) {
+        let (_fixture, browser, cx) = open(cx);
+        browser.update(cx, |view, cx| {
+            view.toggle_similarity_anchor("same.wav".into(), cx);
+        });
+        wait_until(&browser, cx, is_ranked);
+        browser.update(cx, |view, cx| {
+            let ranked = names(view);
+            let mut context = view.catalog_metadata.context().unwrap();
+            context.revision += 1;
+            view.catalog_metadata.install_projection(context);
+            view.view_model.set_entries(&view.entries);
+            assert!(!poll(view, cx));
+            let search = view.similarity_list.active.as_ref().unwrap();
+            assert!(search.attempt.is_some(), "the new revision is searched");
+            assert_eq!(names(view), ranked);
+
+            // A different file list cannot use the old positions.
+            view.entries.pop();
+            view.view_model.set_entries(&view.entries);
+            assert!(!is_ranked(view));
+            close(view);
+            assert!(view.similarity_list.active.is_none());
+        });
+        shutdown(cx);
     }
-    #[gpui::test]
-    fn actual_weighting_cached_controls_refuse_replaced_context(cx: &mut TestAppContext) {
-        weighting_controls_actual(cx, true);
+
+    #[test]
+    fn bar_heights_are_full_when_identical_and_empty_when_unrelated() {
+        assert_eq!(level(1.0), 1.0);
+        assert!(level(0.0).abs() < 1e-6);
+        assert!(level(-0.5).abs() < 1e-6);
+        assert!(level(0.9) > level(0.8));
+    }
+
+    #[test]
+    fn ranking_blends_enabled_aspects_by_weight() {
+        let mut aspects = [AspectControl::default(); 5];
+        let levels = [Some(0.5), Some(1.0), None, Some(0.0), Some(0.5)];
+        assert_eq!(ranking(&aspects, &levels), Some(0.5));
+        aspects[3].enabled = false;
+        aspects[0].weight = 0.0;
+        assert_eq!(ranking(&aspects, &levels), Some(0.75));
+        aspects = [AspectControl {
+            enabled: false,
+            weight: 1.0,
+        }; 5];
+        assert_eq!(ranking(&aspects, &levels), Some(0.5));
+        assert_eq!(ranking(&aspects, &[None; 5]), None);
     }
 }

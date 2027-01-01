@@ -3,6 +3,7 @@
 
 //! Pure browser data types and projection logic for the GPUI application.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -274,11 +275,28 @@ pub enum BrowserFilterFamily {
     PlaybackType,
 }
 
+/// Similarity ranking that temporarily replaces the browser's sort.
+#[derive(Clone, Debug, PartialEq)]
+struct SimilarityOrder {
+    anchor: AudioFileId,
+    scores: Vec<Option<f32>>,
+    manifest: u64,
+}
+
+/// Identify the exact files and order that positional scores were computed for.
+fn manifest_fingerprint(entries: &[AudioFile]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for entry in entries {
+        entry.path.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// Read-only browser view model for filtering, sorting, and keyboard navigation.
 ///
 /// It projects stable file identities back to indices in the current scan. The projection owns
 /// no persistence and does not mutate the source folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BrowserViewModel {
     query: String,
     name_filter_enabled: bool,
@@ -296,6 +314,7 @@ pub struct BrowserViewModel {
     curation_queue: CurationQueueMode,
     curation_tag_facts: Option<Vec<CurationTagFacts>>,
     reveal_id: Option<AudioFileId>,
+    similarity: Option<SimilarityOrder>,
     rows: Vec<BrowserRow>,
 }
 
@@ -319,6 +338,7 @@ impl BrowserViewModel {
             curation_queue: CurationQueueMode::default(),
             curation_tag_facts: None,
             reveal_id: None,
+            similarity: None,
             rows: Vec::new(),
         };
         model.rebuild(entries);
@@ -475,8 +495,57 @@ impl BrowserViewModel {
         self.rebuild(entries);
     }
 
+    /// Pin `anchor` first and list every scored entry below it, most similar first.
+    ///
+    /// `scores` holds one optional score per entry, in entry order. Unscored entries are hidden.
+    /// The folder and every filter still narrow the list, except that the anchor always stays.
+    /// Returns false, changing nothing, when the scores or anchor do not belong to `entries`.
+    pub fn set_similarity(
+        &mut self,
+        entries: &[AudioFile],
+        anchor: &Path,
+        scores: Vec<Option<f32>>,
+    ) -> bool {
+        let Some(anchor) = entries.iter().find(|entry| entry.path == anchor) else {
+            return false;
+        };
+        if scores.len() != entries.len() {
+            return false;
+        }
+        self.similarity = Some(SimilarityOrder {
+            anchor: anchor.stable_id(),
+            scores,
+            manifest: manifest_fingerprint(entries),
+        });
+        self.rebuild(entries);
+        true
+    }
+
+    /// Return to the ordinary sort.
+    pub fn clear_similarity(&mut self, entries: &[AudioFile]) -> bool {
+        if self.similarity.take().is_none() {
+            return false;
+        }
+        self.rebuild(entries);
+        true
+    }
+
+    /// Return whether rows currently follow a similarity ranking.
+    pub fn is_similarity_active(&self) -> bool {
+        self.similarity.is_some()
+    }
+
     /// Replace the scan while preserving the current query and sort choice.
+    ///
+    /// A similarity ranking survives metadata changes, but not a changed file list.
     pub fn set_entries(&mut self, entries: &[AudioFile]) {
+        if self
+            .similarity
+            .as_ref()
+            .is_some_and(|order| order.manifest != manifest_fingerprint(entries))
+        {
+            self.similarity = None;
+        }
         self.invalidate_tag_filter_result();
         self.invalidate_harvest_filter_result();
         self.curation_tag_facts = None;
@@ -883,12 +952,21 @@ impl BrowserViewModel {
     fn rebuild_with_now(&mut self, entries: &[AudioFile], now_epoch_seconds: i64) {
         let query = self.query.trim().to_ascii_lowercase();
         let reveal_id = self.reveal_id.as_ref();
+        let similarity = self.similarity.as_ref();
         let prepare_extension_sort_key =
             !self.curation_queue.enabled && self.sort.column == SortColumn::Extension;
         let mut projected = entries
             .iter()
             .enumerate()
             .filter(|(entry_index, entry)| {
+                if let Some(order) = similarity {
+                    if entry.path == order.anchor.path() {
+                        return true;
+                    }
+                    if order.scores[*entry_index].is_none() {
+                        return false;
+                    }
+                }
                 let in_folder = self.folder.as_deref().is_none_or(|folder| {
                     folder_contains_relative_path(folder, &entry.relative_path, self.folder_scope)
                 });
@@ -963,6 +1041,16 @@ impl BrowserViewModel {
             .into_iter()
             .map(|(entry_index, id, _, _, _, _, _, _, _, _)| BrowserRow { entry_index, id })
             .collect();
+        if let Some(order) = self.similarity.as_ref() {
+            // Stable, so equally similar samples keep the ordinary sort between them.
+            self.rows.sort_by(|left, right| {
+                let score =
+                    |row: &BrowserRow| order.scores[row.entry_index].unwrap_or(f32::NEG_INFINITY);
+                (right.id == order.anchor)
+                    .cmp(&(left.id == order.anchor))
+                    .then_with(|| score(right).total_cmp(&score(left)))
+            });
+        }
     }
 
     fn curation_queue_key(
@@ -1117,6 +1205,43 @@ mod tests {
             playback_type,
             curation,
         }
+    }
+
+    #[test]
+    fn similarity_pins_its_anchor_and_ranks_scored_entries_until_the_files_change() {
+        let mut entries: Vec<_> = ["a.wav", "b.wav", "drums/c.wav", "d.wav"]
+            .map(|path| model_entry(path, 1))
+            .into();
+        let mut model = BrowserViewModel::new(&entries);
+        let order = |model: &BrowserViewModel| -> Vec<usize> {
+            model.rows().iter().map(|row| row.entry_index).collect()
+        };
+        let scores = vec![Some(0.2), None, Some(1.0), Some(0.9)];
+        model.set_folder_scope(&entries, None, FolderScope::AllDescendants);
+        assert!(!model.set_similarity(&entries, Path::new("gone.wav"), scores.clone()));
+        assert!(!model.set_similarity(&entries, Path::new("b.wav"), vec![Some(1.0)]));
+        assert!(!model.is_similarity_active());
+
+        // The anchor leads even without a score; the other rows follow their scores.
+        assert!(model.set_similarity(&entries, Path::new("b.wav"), scores));
+        assert_eq!(order(&model), [1, 2, 3, 0]);
+        model.set_query(&entries, "d.wav");
+        assert_eq!(
+            order(&model),
+            [1, 3],
+            "filters narrow the ranking, not the anchor"
+        );
+        model.set_query(&entries, "");
+        model.set_folder_scope(&entries, Some("drums".into()), FolderScope::AllDescendants);
+        assert_eq!(order(&model), [1, 2]);
+        model.set_folder_scope(&entries, None, FolderScope::AllDescendants);
+
+        entries[0].byte_len = 2;
+        model.set_entries(&entries);
+        assert_eq!(order(&model), [1, 2, 3, 0], "metadata keeps the ranking");
+        entries.swap(0, 3);
+        model.set_entries(&entries);
+        assert!(!model.is_similarity_active());
     }
 
     /// Opt-in 20k browser CPU workload. This measures the production view model only, not GPUI,

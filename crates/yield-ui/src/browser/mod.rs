@@ -2882,6 +2882,11 @@ impl Browser {
     }
 
     fn toggle_sort(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        if self.view_model.is_similarity_active() {
+            self.set_playback_status("Close the similarity search to sort by column");
+            cx.notify();
+            return;
+        }
         self.invalidate_file_handoff();
         let previous_id = self.browser_focus_id();
         let previous_position = self.selected_visible_position();

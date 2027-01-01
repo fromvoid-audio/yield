@@ -255,7 +255,7 @@ impl Browser {
         fallback_to_scan: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.similarity_list.cancel();
+        super::similarity_list::close(self);
         super::source_recovery::cancel_for_source_change(self);
         super::rating_decay::cancel_for_source_change(self);
         super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -442,7 +442,7 @@ impl Browser {
         }
         self.job_action = None;
         self.job_action_error = None;
-        self.similarity_list.cancel();
+        super::similarity_list::close(self);
         super::source_recovery::cancel_for_source_change(self);
         super::rating_decay::cancel_for_source_change(self);
         super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -542,7 +542,7 @@ impl Browser {
                 self.catalog_activation = None;
                 self.catalog_pending_command = None;
                 self.catalog_pending_removes.clear();
-                self.similarity_list.cancel();
+                super::similarity_list::close(self);
                 super::source_recovery::cancel_for_source_change(self);
                 super::rating_decay::cancel_for_source_change(self);
                 super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -648,7 +648,7 @@ impl Browser {
         let Some(activation) = self.catalog_activation.clone() else {
             self.catalog_pending_command = None;
             self.catalog_pending_removes.clear();
-            self.similarity_list.cancel();
+            super::similarity_list::close(self);
             super::source_recovery::cancel_for_source_change(self);
             super::rating_decay::cancel_for_source_change(self);
             super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -661,7 +661,7 @@ impl Browser {
         };
         self.catalog_pending_command = None;
         self.catalog_pending_removes.clear();
-        self.similarity_list.cancel();
+        super::similarity_list::close(self);
         super::source_recovery::cancel_for_source_change(self);
         super::rating_decay::cancel_for_source_change(self);
         super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -740,12 +740,7 @@ impl Browser {
         ) {
             return true;
         }
-        if super::similarity_list::apply_catalog_event(
-            self,
-            &mut event,
-            publication_fence.clone(),
-            cx,
-        ) {
+        if super::similarity_list::apply_catalog_event(self, &event, cx) {
             return true;
         }
         if super::analysis::apply_catalog_event(self, &event, cx) {
@@ -850,7 +845,7 @@ impl Browser {
             if matches!(event, CatalogEvent::Closed) {
                 self.job_action = None;
                 self.job_action_error = None;
-                self.similarity_list.cancel();
+                super::similarity_list::close(self);
                 super::source_recovery::cancel_for_source_change(self);
                 super::rating_decay::cancel_for_source_change(self);
                 super::unsupported_entries::cancel_for_source_change(self, cx);
@@ -1470,7 +1465,7 @@ impl Browser {
         }) {
             return;
         }
-        self.similarity_list.cancel();
+        super::similarity_list::close(self);
         self.transient_markers.invalidate();
         super::source_recovery::cancel_for_source_change(self);
         super::rating_decay::invalidate_for_source_publication(self, status);
@@ -2511,20 +2506,12 @@ mod tests {
     #[test]
     fn similarity_dispatch_event_uses_exact_captured_source_lifecycle() {
         use yield_session::{
-            SimilarityAspect, SimilarityCancellation, SimilarityDispatchFailure,
-            SourceSimilarityRequest,
+            SimilarityCancellation, SimilarityDispatchFailure, SourceSimilarityRequest,
         };
         let source = SourceId::from_string("similarity-event");
-        let request = SourceSimilarityRequest::new(
-            source.clone(),
-            8,
-            20,
-            30,
-            "anchor.wav".into(),
-            &["candidate.wav".into()],
-            SimilarityAspect::Timbre,
-        )
-        .unwrap();
+        let request =
+            SourceSimilarityRequest::new(source.clone(), 8, 20, 30, "anchor.wav".into(), 2)
+                .unwrap();
         let event = yield_session::CatalogEvent::SimilarityCompleted {
             request,
             cancellation: SimilarityCancellation::new(),

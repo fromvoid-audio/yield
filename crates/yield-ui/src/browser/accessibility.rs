@@ -217,8 +217,7 @@ fn visible_sort_columns(
     cx: &Context<Browser>,
 ) -> Vec<(SortColumn, &'static str)> {
     let theme = crate::theme::active(cx);
-    let visibility =
-        super::view::browser_column_visibility(f32::from(window.bounds().size.width), &theme);
+    let visibility = view.column_visibility(window, &theme);
     view.column_layout
         .visible_order(visibility)
         .into_iter()
