@@ -1,31 +1,17 @@
-//! Bounded read-only aspect requests on the existing catalog owner.
+//! Whole-source similarity scores, computed on the existing catalog owner.
 use super::*;
+use std::ops::ControlFlow;
+use yield_analysis::aspects::{ASPECT_COUNT, AspectDescriptorSet, SimilarityAspect};
 use yield_library::operation_journal::StoredRelativePath;
-use yield_library::sample_sources::db::SourceFileObservationKind;
-use yield_library::sample_sources::readiness::{
-    ReadinessEligibility, ReadinessScopeKind, ReadinessStage, ReadinessTarget,
-};
 
-// Covers two target/path copies, observations, validated keys and fixed row overhead.
-// Each owner identity is capped at 1024 bytes before result construction. Shared
-// publication custody is retained by Arc/Weak and is not copied per result.
-pub(super) const MAX_RESULT_BYTES: usize = 1024 * 1024;
+/// Raw cosines in `SimilarityAspect::ORDER`. An aspect is `None` when either sample has no such
+/// descriptor; every aspect is `None` for a sample that is not prepared.
+pub type AspectScores = [Option<f32>; ASPECT_COUNT];
 
-// Keep the reservation unchanged as result rows grow. Four path copies share the
-// admitted 64 KiB text budget. Per file, 10 KiB conservatively covers three target
-// identity copies, revision identities, observation facts/publication identity and
-// fixed key/reference text (all bounded before construction). Structural sizes
-// include the five inline Option<f32> scores and vector elements, not shared custody.
-const RESULT_RETAINED_BYTES_BOUND: usize = 4 * 64 * 1024
-    + 65 * (10 * 1024
-        + std::mem::size_of::<SourceSimilarityRow>()
-        + std::mem::size_of::<ReadinessTarget>()
-        + std::mem::size_of::<yield_library::sample_sources::db::SourceFileObservation>())
-    + std::mem::size_of::<SourceSimilarityResult>()
-    + std::mem::size_of::<SourceSimilarityRequest>();
-const _: () = assert!(RESULT_RETAINED_BYTES_BOUND <= MAX_RESULT_BYTES);
+/// How many vectors are scored between checks that the result is still wanted.
+const CHECK_INTERVAL: usize = 256;
 
-/// Immutable admitted request; explicit candidates never imply whole-library completeness.
+/// Immutable admitted request to compare one anchor with its whole source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSimilarityRequest {
     source_id: SourceId,
@@ -33,319 +19,234 @@ pub struct SourceSimilarityRequest {
     revision: u64,
     generation: u64,
     anchor: String,
-    candidates: Vec<String>,
-    aspect: SimilarityAspect,
+    entry_count: usize,
 }
+
 impl SourceSimilarityRequest {
-    /// Validate the explicit set before cloning it or admitting a worker command.
+    /// Validate the anchor and result size before admitting a worker command.
+    ///
+    /// `entry_count` is the caller's manifest length. Scores are positional, so the worker
+    /// rejects the request if its own manifest differs.
     pub fn new(
         source_id: SourceId,
         lifecycle: u64,
         revision: u64,
         generation: u64,
         anchor: String,
-        candidates: &[String],
-        aspect: SimilarityAspect,
+        entry_count: usize,
     ) -> Result<Self, SimilarityDispatchFailure> {
-        if source_id.as_str().is_empty()
-            || source_id.as_str().len() > 256
-            || lifecycle == 0
-            || generation == 0
-            || candidates.len() > 64
-        {
-            return Err(SimilarityDispatchFailure::InvalidInput);
-        }
-        let valid_path =
-            |path: &String| path.len() <= 4096 && StoredRelativePath::new(path.clone()).is_ok();
-        if !valid_path(&anchor) {
-            return Err(SimilarityDispatchFailure::InvalidInput);
-        }
-        let mut bytes = anchor.len();
-        for (index, path) in candidates.iter().enumerate() {
-            bytes = bytes.saturating_add(path.len());
-            if !valid_path(path) || path == &anchor || candidates[..index].contains(path) {
-                return Err(SimilarityDispatchFailure::InvalidInput);
-            }
-        }
-        if bytes > 64 * 1024 {
-            return Err(SimilarityDispatchFailure::InvalidInput);
-        }
-        // Caller-owned strings can have unbounded spare capacity despite short valid text.
-        Ok(Self {
-            source_id: SourceId::from_string(source_id.as_str()),
+        let request = Self {
+            source_id,
             lifecycle,
             revision,
             generation,
-            anchor: anchor.into_boxed_str().into_string(),
-            candidates: candidates.to_vec(),
-            aspect,
-        })
+            anchor,
+            entry_count,
+        };
+        if request.source_id.as_str().is_empty()
+            || request.source_id.as_str().len() > 256
+            || lifecycle == 0
+            || generation == 0
+            || request.anchor.len() > 4096
+            || StoredRelativePath::new(request.anchor.clone()).is_err()
+            || request.result_bytes() > MAX_TAG_FILTER_PAYLOAD_BYTES
+        {
+            return Err(SimilarityDispatchFailure::InvalidInput);
+        }
+        Ok(request)
     }
+
     /// Source selected by the consumer.
     pub fn source_id(&self) -> &SourceId {
         &self.source_id
     }
+
     /// Registered lifecycle captured by the consumer.
     pub fn lifecycle_generation(&self) -> u64 {
         self.lifecycle
     }
+
     /// Manifest revision captured by the consumer.
     pub fn revision(&self) -> u64 {
         self.revision
     }
+
     /// Nonzero consumer query generation.
     pub fn generation(&self) -> u64 {
         self.generation
     }
-    /// Exact relative anchor pathname.
+
+    /// Source-relative path every other sample is compared with.
     pub fn anchor(&self) -> &str {
         &self.anchor
     }
-    /// Exact explicitly supplied candidate set, in request order.
-    pub fn candidates(&self) -> &[String] {
-        &self.candidates
+
+    /// Manifest length the positional scores must match.
+    pub fn entry_count(&self) -> usize {
+        self.entry_count
     }
-    /// Existing descriptor aspect to score.
-    pub fn aspect(&self) -> SimilarityAspect {
-        self.aspect
-    }
+
     pub(super) fn input_bytes(&self) -> usize {
-        self.source_id.as_str().len()
-            + self.anchor.capacity()
-            + self.candidates.iter().map(String::capacity).sum::<usize>()
-            + self.candidates.capacity() * std::mem::size_of::<String>()
-            + std::mem::size_of::<Self>()
+        self.source_id.as_str().len() + self.anchor.capacity() + std::mem::size_of::<Self>()
+    }
+
+    pub(super) fn result_bytes(&self) -> usize {
+        self.entry_count
+            .saturating_mul(std::mem::size_of::<AspectScores>())
     }
 }
 
-#[cfg(test)]
-mod input_storage_tests {
-    use super::*;
-
-    #[test]
-    fn similarity_dispatch_constructor_does_not_retain_oversized_path_allocations() {
-        let mut anchor = String::with_capacity(MAX_RESULT_BYTES * 2);
-        anchor.push_str("anchor.wav");
-        let mut candidate = String::with_capacity(MAX_RESULT_BYTES * 2);
-        candidate.push_str("candidate.wav");
-        let request = SourceSimilarityRequest::new(
-            SourceId::from_string("bounded"),
-            1,
-            1,
-            1,
-            anchor,
-            &[candidate],
-            SimilarityAspect::Spectrum,
-        )
-        .unwrap();
-        assert_eq!(request.anchor.capacity(), request.anchor.len());
-        assert_eq!(
-            request.candidates[0].capacity(),
-            request.candidates[0].len()
-        );
-        assert!(request.input_bytes() < 64 * 1024);
-    }
-}
 /// Cancellation retained through computation and queued delivery.
 #[derive(Clone, Debug, Default)]
 pub struct SimilarityCancellation(Arc<AtomicBool>);
+
 impl SimilarityCancellation {
     /// Create one uncancelled query token.
     pub fn new() -> Self {
         Self::default()
     }
+
     /// Reject computation and any queued projection for this token.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
     /// Cheap in-memory check; no SQL or filesystem activity.
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
-/// Bounded, non-sensitive failure; never an optimistic score or Ready state.
+
+/// Bounded, non-sensitive failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimilarityDispatchFailure {
-    /// Malformed or over-budget input/owner identity.
+    /// Malformed or over-budget input.
     InvalidInput,
-    /// Registered owner or exact source revision changed.
+    /// Registered owner, source revision or manifest changed.
     StaleSource,
-    /// Anchor features or descriptor are unavailable.
+    /// The anchor has no verified features for its current content.
     AnchorUnavailable,
-    /// Exact file metadata/content identity is unavailable.
-    IdentityUnavailable,
-    /// Validated owner artifact lookup failed.
+    /// Stored features could not be read.
     OwnerUnavailable,
-    /// Explicit cancellation stopped computation.
+    /// The result is no longer wanted.
     Cancelled,
 }
 
+fn descriptors(payload: &[u8]) -> Option<AspectDescriptorSet> {
+    let (values, rest) = payload.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let vector: Vec<f32> = values.iter().copied().map(f32::from_le_bytes).collect();
+    AspectDescriptorSet::from_feature_vector_v1(&vector).ok()
+}
+
 fn execute(
-    writer: &mut SourceWriter,
+    source: &RegisteredSource,
     request: &SourceSimilarityRequest,
-    cancellation: &SimilarityCancellation,
-) -> Result<SourceSimilarityResult, SimilarityDispatchFailure> {
+    is_wanted: impl Fn() -> bool,
+) -> Result<Vec<AspectScores>, SimilarityDispatchFailure> {
+    let writer = &source.database.writer;
     let revision = writer
         .current_revision()
         .map_err(|_| SimilarityDispatchFailure::StaleSource)?;
-    if revision.source_id() != &request.source_id
-        || revision.lifecycle_generation() != request.lifecycle
-        || revision.revision() != request.revision
-    {
-        return Err(SimilarityDispatchFailure::StaleSource);
-    }
-    if revision.root_identity().as_bytes().len() > 1024
-        || revision.root_binding_identity().len() > 1024
-        || revision.database_identity().len() > 1024
-    {
-        return Err(SimilarityDispatchFailure::InvalidInput);
-    }
-    let target = |path: &str| {
-        if cancellation.is_cancelled() {
-            return Err(SimilarityDispatchFailure::Cancelled);
-        }
-        let path = StoredRelativePath::new(path.to_owned())
-            .map_err(|_| SimilarityDispatchFailure::InvalidInput)?;
-        let file = writer
-            .observe_file_identity(path.clone())
-            .map_err(|_| SimilarityDispatchFailure::IdentityUnavailable)?;
-        if file.source_revision() != &revision
-            || file.kind() != SourceFileObservationKind::SupportedAudio
-        {
-            return Err(SimilarityDispatchFailure::StaleSource);
-        }
-        let object = file
-            .file_identity()
-            .filter(|id| !id.is_empty() && id.len() <= 1024)
-            .ok_or(SimilarityDispatchFailure::IdentityUnavailable)?;
-        let hash = file
-            .content_hash()
-            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or(SimilarityDispatchFailure::IdentityUnavailable)?;
-        Ok(ReadinessTarget {
-            source_id: request.source_id.as_str().to_owned(),
-            source_generation: i64::try_from(revision.revision())
-                .map_err(|_| SimilarityDispatchFailure::InvalidInput)?,
-            scope_kind: ReadinessScopeKind::File,
-            scope_id: object.to_owned(),
-            stage: ReadinessStage::AnalysisFeatures,
-            content_generation: hash.to_owned(),
-            required_version: "features-v1".to_owned(),
-            relative_path: Some(path.as_str().to_owned()),
-            eligibility: ReadinessEligibility::Eligible,
+    let manifest = source
+        .snapshot
+        .as_ref()
+        .filter(|snapshot| {
+            revision.lifecycle_generation() == request.lifecycle
+                && revision.revision() == request.revision
+                && snapshot.committed_revision == request.revision
+                && snapshot.manifest.len() == request.entry_count
         })
-    };
-    let anchor = target(&request.anchor)?;
-    let candidates = request
-        .candidates
+        .map(|snapshot| &snapshot.manifest)
+        .ok_or(SimilarityDispatchFailure::StaleSource)?;
+
+    let mut anchor = None;
+    writer
+        .visit_feature_vectors(&revision, Some(&request.anchor), |_, payload| {
+            anchor = descriptors(payload);
+            ControlFlow::Break(())
+        })
+        .map_err(|_| SimilarityDispatchFailure::OwnerUnavailable)?;
+    let anchor = anchor.ok_or(SimilarityDispatchFailure::AnchorUnavailable)?;
+
+    let positions: HashMap<&Path, usize> = manifest
         .iter()
-        .map(|path| target(path))
-        .collect::<Result<Vec<_>, _>>()?;
-    let query = SourceSimilarityQuery::new(
-        revision,
-        anchor,
-        request.aspect,
-        request.generation,
-        &candidates,
-    )
-    .map_err(|_| SimilarityDispatchFailure::InvalidInput)?;
-    query_source_similarity(writer, &query, &cancellation.0).map_err(|error| match error {
-        SimilarityQueryError::InvalidInput => SimilarityDispatchFailure::InvalidInput,
-        SimilarityQueryError::Stale => SimilarityDispatchFailure::StaleSource,
-        SimilarityQueryError::Cancelled => SimilarityDispatchFailure::Cancelled,
-        SimilarityQueryError::AnchorUnavailable => SimilarityDispatchFailure::AnchorUnavailable,
-        SimilarityQueryError::Observation(_) => SimilarityDispatchFailure::IdentityUnavailable,
-        SimilarityQueryError::Owner(_) => SimilarityDispatchFailure::OwnerUnavailable,
-    })
+        .enumerate()
+        .map(|(index, entry)| (entry.relative_path.as_path(), index))
+        .collect();
+    let mut scores = vec![[None; ASPECT_COUNT]; manifest.len()];
+    let mut visited = 0usize;
+    let mut cancelled = false;
+    writer
+        .visit_feature_vectors(&revision, None, |path, payload| {
+            if visited.is_multiple_of(CHECK_INTERVAL) && !is_wanted() {
+                cancelled = true;
+                return ControlFlow::Break(());
+            }
+            visited += 1;
+            if let Some(&index) = positions.get(Path::new(path))
+                && let Some(sample) = descriptors(payload)
+            {
+                scores[index] = SimilarityAspect::ORDER.map(|aspect| {
+                    sample
+                        .cosine_with(&anchor, aspect)
+                        .filter(|score| score.is_finite())
+                });
+            }
+            ControlFlow::Continue(())
+        })
+        .map_err(|_| SimilarityDispatchFailure::OwnerUnavailable)?;
+    if cancelled {
+        return Err(SimilarityDispatchFailure::Cancelled);
+    }
+    Ok(scores)
 }
 
+/// Answer one request without taking the source's attempt slot: this read neither cancels other
+/// work on the source nor is dropped when other work starts.
 pub(super) fn dispatch(
     request: SourceSimilarityRequest,
     cancellation: SimilarityCancellation,
     reservation: &mut EventReservation<'_>,
     admission: &Arc<Mutex<AdmissionState>>,
-    sources: &mut HashMap<SourceId, RegisteredSource>,
+    sources: &HashMap<SourceId, RegisteredSource>,
 ) {
-    if cancellation.is_cancelled() {
-        return;
-    }
-    // Bind the same token to lifecycle retirement before touching retained owner data.
-    let mut state = admission.lock().unwrap_or_else(|p| p.into_inner());
-    if state.shutdown || state.closed {
-        return;
-    }
-    let active = state
-        .sources
-        .get(&request.source_id)
-        .is_some_and(|live| live.active && live.lifecycle_generation == request.lifecycle);
-    if !active {
-        drop(state);
-        reservation.publish(CatalogEvent::SimilarityCompleted {
-            request,
-            cancellation,
-            result: Err(SimilarityDispatchFailure::StaleSource),
-        });
-        return;
-    }
-    let preserve_harvest = state
-        .sources
-        .get(&request.source_id)
-        .and_then(|s| s.attempt_token.as_ref())
-        .is_some_and(|token| {
-            state
-                .retained_harvest
-                .owns(&request.source_id, request.lifecycle, token)
-        });
-    let live = state
-        .sources
-        .get_mut(&request.source_id)
-        .expect("checked source");
-    if let Some(previous) = live.attempt_token.replace(Arc::clone(&cancellation.0))
-        && !preserve_harvest
-    {
-        previous.store(true, Ordering::Release);
-    }
-    drop(state);
-    let Some(source) = sources.get_mut(&request.source_id) else {
-        return;
+    let is_current =
+        || publication_is_current(admission, &request.source_id, request.lifecycle, None);
+    let is_wanted = || !cancellation.is_cancelled() && is_current();
+    let source = sources.get(&request.source_id).filter(|_| is_current());
+    let result = match source {
+        _ if cancellation.is_cancelled() => return,
+        Some(source) => execute(source, &request, is_wanted),
+        None => Err(SimilarityDispatchFailure::StaleSource),
     };
-    source.attempt_token = Some(Arc::clone(&cancellation.0));
-    let result = execute(&mut source.database.writer, &request, &cancellation);
-    // Query validated its full observations after scoring. Publication validates the
-    // retained source again; cancellation is also checked when delivery is consumed.
     if cancellation.is_cancelled() {
         return;
     }
-    if result.is_err() {
-        // A bounded diagnostic is not a source projection or read qualification.
-        // Keep it available for the exact live caller even when physical custody
-        // has expired; otherwise an accepted read would remain pending forever.
-        let state = admission.lock().unwrap_or_else(|p| p.into_inner());
-        if publication_is_current_state(
-            &state,
-            &request.source_id,
-            request.lifecycle,
-            Some(&cancellation.0),
-        ) {
-            reservation.publish(CatalogEvent::SimilarityCompleted {
-                request,
-                cancellation,
-                result,
-            });
+    let source_id = request.source_id.clone();
+    let lifecycle = request.lifecycle;
+    let succeeded = result.is_ok();
+    let event = CatalogEvent::SimilarityCompleted {
+        request,
+        cancellation,
+        result,
+    };
+    match source {
+        Some(source) if succeeded => {
+            publish_source_if_current(
+                admission,
+                reservation,
+                &source_id,
+                lifecycle,
+                None,
+                source,
+                event,
+            );
         }
-        return;
+        // A failure is a diagnostic for its exact caller, not a source projection, so it is
+        // reported even when the source can no longer publish.
+        _ => reservation.publish(event),
     }
-    publish_source_if_current(
-        admission,
-        reservation,
-        &request.source_id,
-        request.lifecycle,
-        Some(&cancellation.0),
-        source,
-        CatalogEvent::SimilarityCompleted {
-            request: request.clone(),
-            cancellation: cancellation.clone(),
-            result,
-        },
-    );
 }

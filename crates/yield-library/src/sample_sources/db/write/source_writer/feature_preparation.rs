@@ -1,4 +1,5 @@
-//! Read-only plan of which audited files still need similarity features.
+//! Read-only plan of which audited files still need similarity features, and the finished ones.
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use rusqlite::params;
@@ -107,5 +108,52 @@ impl SourceWriter {
             )
             .map_err(map_sql_error)?;
         Ok(rows.collect::<Result<_, _>>().map_err(map_sql_error)?)
+    }
+
+    /// Visit the verified feature vector bytes of present audio files, in path order.
+    ///
+    /// Files without a vector for their current content are skipped, as are damaged vectors.
+    /// `only` limits the read to one path. This reads the database only, holds one vector at a
+    /// time and ends early when `visit` breaks.
+    pub fn visit_feature_vectors(
+        &self,
+        expected: &SourceRevision,
+        only: Option<&str>,
+        mut visit: impl FnMut(&str, &[u8]) -> ControlFlow<()>,
+    ) -> Result<(), SourceWriterError> {
+        self.validate_readiness_revision(expected)?;
+        let filter = crate::sample_sources::supported_audio_where_clause();
+        let mut statement = self
+            .database
+            .connection
+            .prepare(&format!(
+                "SELECT w.path, f.payload, f.digest
+                 FROM (SELECT * FROM wav_files WHERE missing=0 AND {filter}
+                    AND (?2 IS NULL OR path=?2)) AS w
+                 JOIN source_readiness_artifacts AS a ON a.source_id=?1
+                    AND a.scope_kind='file' AND a.scope_id=w.file_identity
+                    AND a.stage='analysis_features' AND a.artifact_version='features-v1'
+                    AND a.content_generation=w.content_hash
+                 JOIN source_feature_artifacts AS f ON f.artifact_ref=a.artifact_ref
+                 ORDER BY w.path"
+            ))
+            .map_err(map_sql_error)?;
+        let mut rows = statement
+            .query(params![expected.source_id().as_str(), only])
+            .map_err(map_sql_error)?;
+        while let Some(row) = rows.next().map_err(map_sql_error)? {
+            let path = row.get_ref(0).map_err(map_sql_error)?.as_str();
+            let payload = row.get_ref(1).map_err(map_sql_error)?.as_blob();
+            let digest = row.get_ref(2).map_err(map_sql_error)?.as_blob();
+            let (Ok(path), Ok(payload), Ok(digest)) = (path, payload, digest) else {
+                continue;
+            };
+            if blake3::hash(payload).as_bytes().as_slice() == digest
+                && visit(path, payload).is_break()
+            {
+                break;
+            }
+        }
+        Ok(())
     }
 }

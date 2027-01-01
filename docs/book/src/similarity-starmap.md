@@ -16,27 +16,25 @@ While files are outstanding, the source shows a count such as `3,200 / 5,223`. S
 
 ## Similarity Search
 
-Similarity search uses the selected sample as the reference sound.
+Click the circle at the far left of a sample to find sounds like it. That sample moves to the top of the browser as the reference, and the others follow below it, most similar first. The same action is in the sample's context menu as **Similarity search**.
 
-- If the reference sample is still grey, wait for its name to turn normal.
-- Select a sample to use as the reference.
-- Use similarity search to focus the list around related sounds.
-- Combine similarity with folder scope, search text, tags, ratings, collections, playback type, and Harvest filters.
-
-When similarity results are active, the sample browser can show similarity scores and aspect controls.
+- The search compares every prepared sample in the source, not only the visible rows. Samples that are not prepared are left out.
+- Folder scope, search text, tags, ratings, collections, playback type, and Harvest filters narrow the results. The reference sample always stays at the top.
+- If the reference sample is still grey, the browser says so and shows the results as soon as it is ready.
+- Column headers do not sort the list during a search.
+- Click the filled circle again, or **✕** above the list, to return to the ordinary list. Click another sample's circle to search from that sample instead.
 
 ## Similarity Aspects
 
-The browser header exposes similarity aspect controls when similarity data is available.
+During a search, the **Similarity** column shows one vertical bar per aspect. A full bar means the two samples match completely in that aspect, and an empty bar means they have nothing in common. Hover over the bars for percentages.
 
-- **Overall:** balanced similarity.
-- **Spectrum:** broad frequency-shape similarity.
-- **Timbre:** tone-color similarity.
-- **Pitch:** pitch or tonal-center similarity where available.
-- **Amp:** amplitude and envelope similarity.
-- **Weight:** toggles weighted aspect behavior.
+- **Overall:** every measured property together.
+- **Spectrum:** broad frequency shape.
+- **Timbre:** tone color.
+- **Pitch:** tonal center, estimated from the spectrum.
+- **Amp:** amplitude and envelope.
 
-Use aspects to steer the search. For example, turn toward spectrum or timbre when looking for a similar color, or amplitude when envelope shape matters more.
+The strip above the list shows the color of each aspect and sets the ranking. Click an aspect to include or exclude it, and use **−** and **+** to change its weight. The list is ranked by the weighted average of the included aspects. For example, keep only Timbre when looking for a similar color, or only Amp when envelope shape matters more.
 
 ## Starmap
 

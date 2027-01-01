@@ -1,10 +1,7 @@
 #[cfg(test)]
 mod fixtures {
     use super::super::*;
-    use crate::{
-        SimilarityAspect, SimilarityCancellation, SimilarityCandidateOutcome,
-        SimilarityDispatchFailure, SourceSimilarityRequest,
-    };
+    use crate::{SimilarityCancellation, SimilarityDispatchFailure, SourceSimilarityRequest};
 
     fn request(source: &SourceId, revision: u64, generation: u64) -> SourceSimilarityRequest {
         SourceSimilarityRequest::new(
@@ -13,8 +10,7 @@ mod fixtures {
             revision,
             generation,
             "anchor.wav".into(),
-            &["same.wav".into(), "missing.wav".into()],
-            SimilarityAspect::Spectrum,
+            3,
         )
         .unwrap()
     }
@@ -44,22 +40,9 @@ mod fixtures {
         }
     }
     fn setup() -> (Fixture, CatalogService, SourceId, CatalogSnapshot) {
-        setup_with_candidates(2)
-    }
-    fn setup_with_candidates(count: usize) -> (Fixture, CatalogService, SourceId, CatalogSnapshot) {
         let fixture = Fixture::new("similarity-dispatch");
         for path in ["anchor.wav", "same.wav", "missing.wav"] {
             write_test_wav(&fixture.root.path().join(path), 16_000, 4000);
-        }
-        for index in 2..count {
-            write_test_wav(
-                &fixture
-                    .root
-                    .path()
-                    .join(format!("candidate-{index:02}.wav")),
-                16_000,
-                4000,
-            );
         }
         let source = SourceId::from_string("similarity-dispatch");
         let service = CatalogService::start(&fixture.guard).unwrap();
@@ -127,24 +110,16 @@ mod fixtures {
             panic!("{event:?}")
         };
         assert_eq!(captured, request);
-        assert_eq!(result.query().generation(), 10);
-        assert_eq!(result.query().aspect(), SimilarityAspect::Spectrum);
-        assert_eq!(
-            result.query().revision().revision(),
-            snapshot.committed_revision
-        );
-        assert_eq!(result.rows().len(), 2);
-        assert!(
-            matches!(result.rows()[0].outcome(), SimilarityCandidateOutcome::Scored(score) if (*score - 1.0).abs() < 0.0001)
-        );
-        assert_eq!(
-            result.rows()[1].outcome(),
-            &SimilarityCandidateOutcome::Unavailable
-        );
-        for aspect in SimilarityAspect::ORDER {
-            assert!((result.rows()[0].aspect_score(aspect).unwrap() - 1.0).abs() < 0.0001);
+        // Positions follow the manifest: anchor.wav, missing.wav, same.wav.
+        assert_eq!(result.len(), snapshot.manifest.len());
+        assert_eq!(result[1], [None; 5], "an unprepared sample is skipped");
+        for scores in [result[0], result[2]] {
+            assert!(
+                scores
+                    .iter()
+                    .all(|score| (score.unwrap() - 1.0).abs() < 0.0001)
+            );
         }
-        assert_eq!(result.rows()[1].aspect_scores(), &[None; 5]);
         for (name, previous) in bytes {
             assert_eq!(fs::read(directory.join(name)).unwrap(), previous);
         }
@@ -152,69 +127,30 @@ mod fixtures {
         service.shutdown();
     }
     #[test]
-    fn similarity_dispatch_maximum_actual_rows_keep_fixed_result_credit() {
-        let (_fixture, service, source, snapshot) = setup_with_candidates(64);
+    fn similarity_dispatch_survives_other_work_on_the_same_source() {
+        let (_fixture, service, source, snapshot) = setup();
+        submit(
+            &service,
+            request(&source, snapshot.committed_revision, 20),
+            SimilarityCancellation::new(),
+        );
+        let queued = delivery(&service, 20);
+        // Explicit analysis claims the source's single attempt slot.
+        service
+            .submit(CatalogCommand::RequestFeatureAnalysis {
+                source_id: source,
+                lifecycle_generation: 1,
+                expected_revision: snapshot.committed_revision,
+                request_id: 9,
+                relative_path: "missing.wav".into(),
+                cancellation: FeatureAnalysisCancellation::new(),
+            })
+            .unwrap();
+        receive_until(&service, |event| {
+            matches!(event, CatalogEvent::FeatureAnalysisState { .. })
+        });
+        assert!(queued.into_parts_if_live().is_some());
         drained(&service);
-        let candidates: Vec<String> = ["same.wav".to_owned(), "missing.wav".to_owned()]
-            .into_iter()
-            .chain((2..64).map(|index| format!("candidate-{index:02}.wav")))
-            .collect();
-        let request = SourceSimilarityRequest::new(
-            source,
-            1,
-            snapshot.committed_revision,
-            40,
-            "anchor.wav".into(),
-            &candidates,
-            SimilarityAspect::Spectrum,
-        )
-        .unwrap();
-        submit(&service, request, SimilarityCancellation::new());
-        // Real retained result, not a preexecution error or fabricated row fixture.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut queue = service
-            .events
-            .queue
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        while !queue.events.iter().any(|queued| {
-            matches!(&queued.event,
-                CatalogEvent::SimilarityCompleted { request, .. } if request.generation() == 40)
-        }) {
-            let now = Instant::now();
-            assert!(now < deadline);
-            // Release queue ownership until the real producer publishes its completion.
-            // Keep the event retained so the result-credit assertions still precede delivery.
-            (queue, _) = service
-                .events
-                .wake
-                .wait_timeout(queue, deadline.saturating_duration_since(now))
-                .unwrap_or_else(|p| p.into_inner());
-        }
-        drop(queue);
-        assert_eq!(
-            admission_state(&service.admission, |state| state.tag_read_payload_bytes),
-            crate::similarity_dispatch::MAX_RESULT_BYTES
-        );
-        let event = delivery(&service, 40).into_event_if_live().unwrap();
-        let CatalogEvent::SimilarityCompleted {
-            result: Ok(result), ..
-        } = event
-        else {
-            panic!("{event:?}")
-        };
-        assert_eq!(result.rows().len(), 64);
-        assert!(result.rows()[0].aspect_scores().iter().all(Option::is_some));
-        assert!(
-            result.rows()[1..]
-                .iter()
-                .all(|row| row.aspect_scores() == &[None; 5])
-        );
-        drained(&service);
-        assert_eq!(
-            admission_state(&service.admission, |state| state.tag_read_payload_bytes),
-            0
-        );
         service.shutdown();
     }
 
@@ -366,8 +302,7 @@ mod fixtures {
             snapshot.committed_revision,
             14,
             "missing.wav".into(),
-            &["same.wav".into()],
-            SimilarityAspect::Spectrum,
+            3,
         )
         .unwrap();
         submit(&service, missing, SimilarityCancellation::new());
@@ -397,83 +332,68 @@ mod fixtures {
         service.shutdown();
     }
     #[test]
-    fn similarity_dispatch_constructor_rejects_invalid_and_over_budget_sets() {
-        let source = SourceId::from_string("bounds");
-        let make = |anchor: &str, paths: &[String], generation| {
+    fn similarity_dispatch_rejects_another_manifest_and_invalid_input() {
+        let (_fixture, service, source, snapshot) = setup();
+        let make = |anchor: &str, entry_count, generation| {
             SourceSimilarityRequest::new(
                 source.clone(),
                 1,
-                1,
+                snapshot.committed_revision,
                 generation,
                 anchor.into(),
-                paths,
-                SimilarityAspect::Spectrum,
+                entry_count,
             )
         };
-        for path in [
-            "",
-            "../escape",
-            "a//b",
-            "a/./b",
-            "/absolute",
-            "a\\b",
-            "a\0b",
-        ] {
+        submit(
+            &service,
+            make("anchor.wav", 4, 30).unwrap(),
+            SimilarityCancellation::new(),
+        );
+        assert!(matches!(
+            delivery(&service, 30).into_event_if_live().unwrap(),
+            CatalogEvent::SimilarityCompleted {
+                result: Err(SimilarityDispatchFailure::StaleSource),
+                ..
+            }
+        ));
+        for path in ["", "../escape", "a//b", "/absolute", "a\\b", "a\0b"] {
             assert_eq!(
-                make(path, &[], 1),
+                make(path, 1, 1),
                 Err(SimilarityDispatchFailure::InvalidInput)
             );
         }
-        assert!(make("anchor", &[], 0).is_err());
-        assert!(make("anchor", &["anchor".into()], 1).is_err());
-        assert!(make("anchor", &["same".into(), "same".into()], 1).is_err());
-        assert!(
-            make(
-                "anchor",
-                &(0..65).map(|i| format!("{i}.wav")).collect::<Vec<_>>(),
-                1
-            )
-            .is_err()
-        );
-        assert!(make(&"a".repeat(4097), &[], 1).is_err());
-        assert!(
-            make(
-                "anchor",
-                &(0..17)
-                    .map(|i| format!("{i}/{}", "x".repeat(3990)))
-                    .collect::<Vec<_>>(),
-                1
-            )
-            .is_err()
-        );
-        assert!(
-            make(
-                "anchor",
-                &(0..64).map(|i| format!("{i}.wav")).collect::<Vec<_>>(),
-                1
-            )
-            .is_ok()
-        );
+        assert!(make("anchor", 1, 0).is_err());
+        assert!(make(&"a".repeat(4097), 1, 1).is_err());
+        assert!(make("anchor", usize::MAX, 1).is_err());
+        drained(&service);
+        service.shutdown();
     }
     #[test]
     fn similarity_dispatch_full_and_closed_admission_do_not_leak_credits() {
         let fixture = Fixture::new("similarity-dispatch-full");
         let (service, gate) = CatalogService::start_with_test_gate(&fixture.guard).unwrap();
         let pause = gate.pause_next();
+        let request = |generation| {
+            SourceSimilarityRequest::new(
+                SourceId::from_string("unregistered"),
+                1,
+                1,
+                generation,
+                "anchor.wav".into(),
+                MAX_TAG_FILTER_PAYLOAD_BYTES / 32 / std::mem::size_of::<crate::AspectScores>(),
+            )
+            .unwrap()
+        };
         for generation in 1..=32 {
-            submit(
-                &service,
-                request(&SourceId::from_string("unregistered"), 1, generation),
-                SimilarityCancellation::new(),
-            );
+            submit(&service, request(generation), SimilarityCancellation::new());
         }
         assert_eq!(
             admission_state(&service.admission, |state| state.tag_read_payload_bytes),
-            32 * crate::similarity_dispatch::MAX_RESULT_BYTES
+            32 * request(1).result_bytes()
         );
         assert_eq!(
             service.submit(CatalogCommand::RequestSimilarity {
-                request: request(&SourceId::from_string("unregistered"), 1, 33),
+                request: request(33),
                 cancellation: SimilarityCancellation::new(),
             }),
             Err(CatalogSubmitError::Full)
@@ -492,7 +412,7 @@ mod fixtures {
         service.shutdown();
         assert_eq!(
             service.submit(CatalogCommand::RequestSimilarity {
-                request: request(&SourceId::from_string("unregistered"), 1, 1),
+                request: request(1),
                 cancellation: SimilarityCancellation::new(),
             }),
             Err(CatalogSubmitError::Closed)

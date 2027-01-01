@@ -209,6 +209,7 @@ fn waveform_height(
 pub(super) struct BrowserColumnVisibility {
     pub(super) playback_type: bool,
     pub(super) last_played: bool,
+    pub(super) similarity: bool,
 }
 
 fn base_browser_min_window_width(theme: &Theme) -> f32 {
@@ -241,6 +242,7 @@ pub(super) fn browser_column_visibility(
     BrowserColumnVisibility {
         playback_type,
         last_played,
+        similarity: false,
     }
 }
 
@@ -261,6 +263,18 @@ fn browser_column_width_scale(text_scale_percent: u16) -> f32 {
 }
 
 impl Browser {
+    /// Columns that fit this window, plus the similarity bars while a ranking is shown.
+    pub(super) fn column_visibility(
+        &self,
+        window: &Window,
+        theme: &Theme,
+    ) -> BrowserColumnVisibility {
+        BrowserColumnVisibility {
+            similarity: self.view_model.is_similarity_active(),
+            ..browser_column_visibility(f32::from(window.bounds().size.width), theme)
+        }
+    }
+
     fn begin_column_reorder(&mut self, source: BrowserColumn, x: f32) {
         self.suppress_column_sort_click = false;
         self.column_gesture = Some(ColumnGesture::Reorder {
@@ -337,8 +351,7 @@ impl Browser {
                     return;
                 };
                 let theme = active(cx);
-                let visibility =
-                    browser_column_visibility(f32::from(window.bounds().size.width), &theme);
+                let visibility = self.column_visibility(window, &theme);
                 let width_scale =
                     browser_column_width_scale(self.general_settings.text_scale_percent);
                 let columns = self.column_layout.resolve(
@@ -386,8 +399,7 @@ impl Browser {
         {
             if commit {
                 let theme = active(cx);
-                let visibility =
-                    browser_column_visibility(f32::from(window.bounds().size.width), &theme);
+                let visibility = self.column_visibility(window, &theme);
                 self.column_layout
                     .reorder_visible(source, insertion, visibility);
             }
@@ -969,7 +981,7 @@ impl Browser {
         padding_left: f32,
     ) -> impl IntoElement + 'static {
         let sort = self.view_model.sort();
-        let selected = sort.column == column;
+        let selected = sort.column == column && !self.view_model.is_similarity_active();
         let marker = if selected {
             match sort.direction {
                 SortDirection::Ascending => " ↑",
@@ -1440,7 +1452,6 @@ impl Render for Browser {
         }
         context_menu::invalidate_if_stale(self);
         similar_sections::invalidate_if_stale(self);
-        super::similarity_list::invalidate_if_stale(self);
         let mut theme = active(cx).clone();
         let enlarged_text =
             self.general_settings.text_scale_percent == yield_session::ENLARGED_TEXT_SCALE_PERCENT;
@@ -1491,8 +1502,7 @@ impl Render for Browser {
         let display_labels_status = self.display_labels.status_label();
         let zero_crossing_status = self.zero_crossing.status_label();
         let now_epoch_seconds = current_unix_epoch_seconds();
-        let column_visibility =
-            browser_column_visibility(f32::from(window.bounds().size.width), &theme);
+        let column_visibility = self.column_visibility(window, &theme);
         let available_table_width = (f32::from(window.bounds().size.width)
             - theme.spacing.sidebar_width
             - theme.spacing.selected_marker_width)
@@ -1695,7 +1705,7 @@ impl Render for Browser {
                                                     } else {
                                                         super::sample_preparation::name_color(preparation, &list_theme)
                                                     })
-                                                    .child(super::similarity_list::anchor_button(view, &entry.relative_path, index, cx))
+                                                    .child(super::similarity_list::anchor_button(view, &entry, index, &list_theme, cx))
                                                     .when_some(super::sample_preparation::problem(preparation), |cell, reason| {
                                                         cell.child(
                                                             div()
@@ -1710,6 +1720,9 @@ impl Render for Browser {
                                                     })
                                                     .child(div().debug_selector(move || format!("browser-row-label-{visible_index}")).overflow_hidden().text_ellipsis().child(sample_name.clone()))
                                                     .into_any_element(),
+                                                BrowserColumn::Similarity => super::similarity_list::bars_cell(
+                                                    view, index, column.width, &list_theme,
+                                                ),
                                                 BrowserColumn::Rating => curation::rating_cell(
                                                     &entry, &list_theme, column.width,
                                                 )
@@ -1991,6 +2004,7 @@ impl Render for Browser {
                                     .flex_1()
                                     .h_full()
                                     .bg(color(theme.colors.surface))
+                                    .children(super::similarity_list::render_bar(self, &theme, cx))
                                     .child(
                                         div()
                                             .relative()
@@ -1999,6 +2013,7 @@ impl Render for Browser {
                                             .flex_1()
                                             .w_full()
                                             .min_w_0()
+                                            .min_h_0()
                                             .overflow_hidden()
                                             .child({
                                                 let mut table_scroll = div()
@@ -2311,7 +2326,6 @@ impl Render for Browser {
                         .child(self.render_audio_output_settings(theme.clone(), cx)),
                 )
             })
-            .child(super::similarity_list::render(self, &theme, cx))
             .when(self.context_menu.is_some(), |element| {
                 element.child(context_menu::render_overlay(self, &theme, cx))
             })
@@ -4610,6 +4624,7 @@ mod tests {
             BrowserColumnVisibility {
                 playback_type: true,
                 last_played: false,
+                similarity: false,
             }
         );
         assert_eq!(
@@ -4617,6 +4632,7 @@ mod tests {
             BrowserColumnVisibility {
                 playback_type: true,
                 last_played: false,
+                similarity: false,
             }
         );
         assert_eq!(
@@ -4624,6 +4640,7 @@ mod tests {
             BrowserColumnVisibility {
                 playback_type: true,
                 last_played: true,
+                similarity: false,
             }
         );
 
@@ -4642,6 +4659,7 @@ mod tests {
             BrowserColumnVisibility {
                 playback_type: true,
                 last_played: false,
+                similarity: false,
             }
         );
 
@@ -4656,6 +4674,7 @@ mod tests {
             BrowserColumnVisibility {
                 playback_type: false,
                 last_played: true,
+                similarity: false,
             }
         );
         assert_eq!(

@@ -6,7 +6,7 @@ pub(crate) use yield_catalog::CatalogService;
 use yield_catalog::{CatalogAuditCancelError, CatalogSubmitError as CatalogWorkerSubmitError};
 
 pub use yield_catalog::{
-    CatalogCollectionHistoryGroup, CatalogCommand, CatalogCurationRequestError,
+    AspectScores, CatalogCollectionHistoryGroup, CatalogCommand, CatalogCurationRequestError,
     CatalogCurationTagFactsRequestError, CatalogDelivery, CatalogDisplayLabelsRequestError,
     CatalogError, CatalogEvent, CatalogHarvestFacts, CatalogHarvestFilter, CatalogIndexEntryHandle,
     CatalogIndexInspection, CatalogIndexPage, CatalogIndexPageCursor, CatalogIndexPageError,
@@ -30,12 +30,11 @@ pub use yield_catalog::{
     SOURCE_INDEX_PAGE_MAX_ENTRIES, SOURCE_TAG_PAGE_MAX_PAGE_SIZE, SOURCE_TAG_PAGE_MAX_PATH_BYTES,
     SOURCE_TAG_PAGE_MAX_PATHS, SOURCE_TAG_PAGE_MAX_PREFIX_BYTES, SOURCE_TAG_PAGE_MAX_TAG_IDS,
     SamplePreparation, SamplePreparationUpdate, SimilarityAspect, SimilarityCancellation,
-    SimilarityCandidateOutcome, SimilarityDispatchFailure, SourceCollectionHistorySelection,
-    SourceCurationCommitReceipt, SourceCurationOperationFailure, SourceCurationOperationFence,
-    SourceCurationOperationOutcome, SourceCurationTagFacts, SourceCurationUpdate,
-    SourceDisplayLabelEntry, SourceHarvestFactsRequest, SourceHarvestFilterRequest,
-    SourceIndexInspectionError, SourceSimilarityRequest, SourceSimilarityResult,
-    SourceSimilarityRow, SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage,
+    SimilarityDispatchFailure, SourceCollectionHistorySelection, SourceCurationCommitReceipt,
+    SourceCurationOperationFailure, SourceCurationOperationFence, SourceCurationOperationOutcome,
+    SourceCurationTagFacts, SourceCurationUpdate, SourceDisplayLabelEntry,
+    SourceHarvestFactsRequest, SourceHarvestFilterRequest, SourceIndexInspectionError,
+    SourceSimilarityRequest, SourceTagAssignmentCursor, SourceTagAssignmentPage, SourceTagPage,
     SourceTagPageCursor, SourceTagPageEntry, VerifiedSourceRoot, resolve_source_root,
 };
 

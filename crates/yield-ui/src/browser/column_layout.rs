@@ -8,6 +8,7 @@ use super::view::BrowserColumnVisibility;
 const MIN_WIDTH: f32 = 48.0;
 const MAX_WIDTH: f32 = 420.0;
 const MIN_NAME_WIDTH: f32 = 192.0;
+const SIMILARITY_WIDTH: f32 = 84.0;
 pub(super) const DRAG_THRESHOLD: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +30,8 @@ pub(super) enum ColumnGesture {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BrowserColumn {
     Name,
+    /// Per-aspect bars, shown only while a similarity search is active.
+    Similarity,
     Rating,
     PlaybackType,
     Collection,
@@ -39,8 +42,9 @@ pub(super) enum BrowserColumn {
 }
 
 impl BrowserColumn {
-    pub(super) const DEFAULT_ORDER: [Self; 8] = [
+    pub(super) const DEFAULT_ORDER: [Self; 9] = [
         Self::Name,
+        Self::Similarity,
         Self::Rating,
         Self::PlaybackType,
         Self::Collection,
@@ -60,6 +64,7 @@ impl BrowserColumn {
             Self::Size => 5,
             Self::Duration => 6,
             Self::LastPlayed => 7,
+            Self::Similarity => 8,
         }
     }
 
@@ -71,7 +76,7 @@ impl BrowserColumn {
             Self::Collection => Some(SortColumn::Collection),
             Self::Extension => Some(SortColumn::Extension),
             Self::Size => Some(SortColumn::Size),
-            Self::Duration => None,
+            Self::Duration | Self::Similarity => None,
             Self::LastPlayed => Some(SortColumn::LastPlayed),
         }
     }
@@ -86,6 +91,7 @@ impl BrowserColumn {
             Self::Size => "Size",
             Self::Duration => "Duration",
             Self::LastPlayed => "Last Played",
+            Self::Similarity => "Similarity",
         }
     }
 
@@ -99,6 +105,7 @@ impl BrowserColumn {
             Self::Size => theme.spacing.size_column_width,
             Self::Duration => theme.spacing.duration_column_width,
             Self::LastPlayed => theme.spacing.last_played_column_width,
+            Self::Similarity => SIMILARITY_WIDTH,
         }
     }
 }
@@ -111,15 +118,15 @@ pub(super) struct ResolvedColumn {
 
 #[derive(Clone, Debug)]
 pub(super) struct ColumnLayout {
-    order: [BrowserColumn; 8],
-    widths: [Option<f32>; 8],
+    order: [BrowserColumn; 9],
+    widths: [Option<f32>; 9],
 }
 
 impl Default for ColumnLayout {
     fn default() -> Self {
         Self {
             order: BrowserColumn::DEFAULT_ORDER,
-            widths: [None; 8],
+            widths: [None; 9],
         }
     }
 }
@@ -132,6 +139,7 @@ impl ColumnLayout {
             .filter(|column| match column {
                 BrowserColumn::PlaybackType => visibility.playback_type,
                 BrowserColumn::LastPlayed => visibility.last_played,
+                BrowserColumn::Similarity => visibility.similarity,
                 _ => true,
             })
             .collect()
@@ -231,7 +239,7 @@ impl ColumnLayout {
                     .map_or(0, |index| index + 1)
             });
         next.insert(insert_at, source);
-        let next: [BrowserColumn; 8] = next.try_into().expect("one column reinserted");
+        let next: [BrowserColumn; 9] = next.try_into().expect("one column reinserted");
         if next == self.order {
             return false;
         }
@@ -266,6 +274,7 @@ mod tests {
             layout.visible_order(BrowserColumnVisibility {
                 playback_type: true,
                 last_played: true,
+                similarity: false,
             }),
             vec![
                 BrowserColumn::Name,
@@ -299,6 +308,7 @@ mod tests {
         let visibility = BrowserColumnVisibility {
             playback_type: true,
             last_played: true,
+            similarity: false,
         };
         assert!(layout.reorder_visible(BrowserColumn::Rating, 4, visibility));
         let normal = layout.resolve(&theme, visibility, 960.0, 1.0);

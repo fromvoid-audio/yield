@@ -780,7 +780,7 @@ fn source_primary_menu_action(
 fn context_menu_action_label(action: ContextMenuAction) -> &'static str {
     match action {
         ContextMenuAction::AnalyzeFeatures => "Analyze features",
-        ContextMenuAction::ToggleSimilarityAnchor => "Toggle similarity anchor",
+        ContextMenuAction::ToggleSimilarityAnchor => "Similarity search",
         ContextMenuAction::Reveal => file_manager_reveal_label(),
         ContextMenuAction::CopyPath => "Copy Path",
         ContextMenuAction::Unlock => "Unlock",

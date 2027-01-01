@@ -149,6 +149,16 @@ fn default_waveform_similar_rail() -> Color {
     Color::rgba(155, 255, 218, 210)
 }
 
+fn default_similarity_aspects() -> [Color; 5] {
+    [
+        Color::rgb(112, 190, 112),
+        Color::rgb(222, 187, 84),
+        Color::rgb(217, 124, 79),
+        Color::rgb(178, 125, 214),
+        Color::rgb(86, 158, 218),
+    ]
+}
+
 fn default_waveform_similar_hover_fill() -> Color {
     Color::rgba(156, 255, 218, 92)
 }
@@ -277,6 +287,9 @@ pub struct Colors {
     /// Similar-section hover rail color.
     #[serde(default = "default_waveform_similar_hover_rail")]
     pub waveform_similar_hover_rail: Color,
+    /// Similarity bar colors for overall, spectrum, timbre, pitch and amplitude.
+    #[serde(default = "default_similarity_aspects")]
+    pub similarity_aspects: [Color; 5],
     /// Subtle raw waveform carrier layer.
     pub waveform_raw: Color,
     /// Played waveform bars.
@@ -446,6 +459,7 @@ impl Default for Theme {
                 waveform_similar_rail: default_waveform_similar_rail(),
                 waveform_similar_hover_fill: default_waveform_similar_hover_fill(),
                 waveform_similar_hover_rail: default_waveform_similar_hover_rail(),
+                similarity_aspects: default_similarity_aspects(),
                 waveform_raw: Color::rgba(236, 232, 223, 13),
                 waveform_played: Color::rgb(98, 102, 106),
                 waveform_grid: Color::rgb(54, 57, 57),
